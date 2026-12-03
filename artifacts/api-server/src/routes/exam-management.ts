@@ -46,9 +46,9 @@ router.post("/batches", requireAuth, requireRole("super_admin", "program_admin",
       timing: String(req.body.timing || ""),
       venue: req.body.venue ? String(req.body.venue) : "SEH, Bangalore",
       programId: Number(req.body.programId),
-      mcqTotalMarks: Number(req.body.mcqTotalMarks) || 50,
-      psychometricTotalMarks: Number(req.body.psychometricTotalMarks) || 50,
-      interviewTotalMarks: Number(req.body.interviewTotalMarks) || 100,
+      mcqTotalMarks: Number(req.body.mcqTotalMarks) || 40,
+      psychometricTotalMarks: Number(req.body.psychometricTotalMarks) || 10,
+      interviewTotalMarks: Number(req.body.interviewTotalMarks) || 50,
       isMock: req.isMockMode || false,
     }).returning();
     res.json(batch);

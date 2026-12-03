@@ -25773,6 +25773,7 @@ var init_units = __esm({
       name: text("name").notNull(),
       city: text("city"),
       location: text("location"),
+      cmoName: text("cmo_name"),
       isMock: boolean("is_mock").notNull().default(false),
       createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
     });
@@ -25913,9 +25914,9 @@ var init_exams = __esm({
       timing: text("timing").notNull(),
       venue: text("venue").notNull().default("SEH, Bangalore"),
       programId: integer("program_id").notNull(),
-      mcqTotalMarks: real("mcq_total_marks").notNull().default(50),
-      psychometricTotalMarks: real("psychometric_total_marks").notNull().default(50),
-      interviewTotalMarks: real("interview_total_marks").notNull().default(100),
+      mcqTotalMarks: real("mcq_total_marks").notNull().default(40),
+      psychometricTotalMarks: real("psychometric_total_marks").notNull().default(10),
+      interviewTotalMarks: real("interview_total_marks").notNull().default(50),
       isMock: boolean("is_mock").notNull().default(false),
       createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
     });

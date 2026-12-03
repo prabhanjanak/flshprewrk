@@ -7,6 +7,7 @@ export const unitsTable = pgTable("units", {
   name: text("name").notNull(),
   city: text("city"),
   location: text("location"),
+  cmoName: text("cmo_name"),
   isMock: boolean("is_mock").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

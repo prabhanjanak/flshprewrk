@@ -1193,6 +1193,7 @@ export default function ApplicationFormsPage() {
   const [downloadingLetterId, setDownloadingLetterId] = useState<number | null>(null);
   const [sendingEmailId, setSendingEmailId] = useState<number | null>(null);
   const [downloadingDirectoryPdf, setDownloadingDirectoryPdf] = useState(false);
+  const [downloadingApplicationsZip, setDownloadingApplicationsZip] = useState(false);
   const [shareForm, setShareForm] = useState<ApplicationForm | null>(null);
   const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
   const [reconcileData, setReconcileData] = useState({
@@ -1563,6 +1564,41 @@ export default function ApplicationFormsPage() {
     }
   };
 
+  const downloadApplicationsZip = async (formId: number) => {
+    setDownloadingApplicationsZip(true);
+    try {
+      const token = localStorage.getItem("fellowship_token");
+      toast({ title: "Preparing Applications ZIP", description: "Generating candidate dossier PDFs grouped by speciality..." });
+      const res = await fetch(`/api/application-forms/${formId}/export-applications-zip`, {
+        headers: { Authorization: token ? `Bearer ${token}` : "" },
+      });
+      if (!res.ok) {
+        let msg = `Failed to download ZIP (${res.status})`;
+        try {
+          const j = await res.json();
+          msg = j.error || j.message || msg;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const disp = res.headers.get("Content-Disposition") ?? "";
+      const fname = disp.match(/filename="([^"]+)"/)?.[1] ?? `Applications_${formId}.zip`;
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({ title: "ZIP Downloaded", description: "All candidate application PDFs saved in speciality folders." });
+    } catch (e: any) {
+      toast({ title: "ZIP Download Failed", description: e.message || "Unable to download applications ZIP.", variant: "destructive" });
+    } finally {
+      setDownloadingApplicationsZip(false);
+    }
+  };
+
   const downloadCallLetter = async (submissionId: number, candidateCode: string) => {
     setDownloadingLetterId(submissionId);
     try {
@@ -1627,8 +1663,9 @@ export default function ApplicationFormsPage() {
     setDownloadingLetterId(submissionId);
     try {
       const token = localStorage.getItem("fellowship_token");
-      const q = unitName ? `?unitName=${encodeURIComponent(unitName)}` : "";
-      const res = await fetch(`/api/application-forms/submissions/${submissionId}/offer-letter-pdf${q}`, {
+      const params = new URLSearchParams({ download: "1" });
+      if (unitName) params.set("unitName", unitName);
+      const res = await fetch(`/api/application-forms/submissions/${submissionId}/offer-letter-pdf?${params.toString()}`, {
         headers: { "Authorization": `Bearer ${token}` }
       });
       if (!res.ok) throw new Error("Failed to download Offer Letter PDF");
@@ -1637,9 +1674,11 @@ export default function ApplicationFormsPage() {
       const a = document.createElement("a");
       a.href = url;
       a.download = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       URL.revokeObjectURL(url);
-      toast({ title: "Offer Letter Downloaded", description: `Official 2-Page Offer Letter for ${candidateCode} downloaded.` });
+      toast({ title: "Offer Letter Downloaded", description: `Official 1-Page Offer Letter for ${candidateCode} downloaded.` });
     } catch (e: any) {
       toast({ title: "Download Failed", description: e.message || "Failed to download", variant: "destructive" });
     } finally {
@@ -1650,8 +1689,16 @@ export default function ApplicationFormsPage() {
   const sendOfferLetterEmail = async (submissionId: number, candidateName: string, unitName?: string) => {
     setSendingEmailId(submissionId);
     try {
-      await api.post(`/application-forms/submissions/${submissionId}/send-offer-letter`, { unitName });
-      toast({ title: "Offer Letter Dispatched", description: `Official 2-Page Offer Letter emailed to ${candidateName}.` });
+      const res: any = await api.post(`/application-forms/submissions/${submissionId}/send-offer-letter`, { unitName });
+      if (res?.emailSent === false) {
+        toast({
+          title: "Email Delivery Failed",
+          description: res?.message || "Offer letter PDF generated, but SMTP could not send email. Verify Email Settings.",
+          variant: "destructive",
+        });
+      } else {
+        toast({ title: "Offer Letter Dispatched", description: `Official 1-Page Offer Letter emailed to ${candidateName} via SMTP.` });
+      }
     } catch (e: any) {
       toast({ title: "Email Failed", description: e.message || "Failed to send email", variant: "destructive" });
     } finally {
@@ -3085,14 +3132,11 @@ export default function ApplicationFormsPage() {
               variant="outline" 
               size="sm" 
               className="rounded-xl border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 font-bold px-4 shadow-2xs" 
-              onClick={() => {
-                const token = localStorage.getItem("fellowship_token");
-                window.open(`/api/application-forms/${viewFormId}/export-applications-zip?token=${token}`, "_blank");
-              }} 
-              disabled={submissions.length === 0}
+              onClick={() => viewFormId && downloadApplicationsZip(viewFormId)} 
+              disabled={downloadingApplicationsZip || submissions.length === 0}
             >
-              <Download className="w-4 h-4 mr-2 text-indigo-600" />
-              Download Applications (ZIP)
+              {downloadingApplicationsZip ? <Loader2 className="w-4 h-4 mr-2 animate-spin text-indigo-600" /> : <Download className="w-4 h-4 mr-2 text-indigo-600" />}
+              {downloadingApplicationsZip ? "Preparing ZIP..." : "Download Applications (ZIP)"}
             </Button>
             <Button 
               size="sm" 
@@ -3899,7 +3943,7 @@ export default function ApplicationFormsPage() {
                     Selected Fellows · Official Offer Letters Hub
                   </h3>
                   <p className="text-xs text-emerald-100/80 max-w-2xl font-medium leading-relaxed">
-                    Generate standard 2-page Fellowship Appointment & Offer Letters with monthly stipend (Rs 40,000/-), assigned hospital unit, Phase 1 & Phase 2 duration breakdown, and mandatory induction dates (2nd & 3rd January 2027). For clarifications contact Radhika (Course Coordinator) on 9666677505.
+                    Generate standard 1-page Fellowship Appointment &amp; Offer Letters with monthly stipend, assigned hospital unit, matched unit CMO, and mandatory induction dates. For clarifications contact Radhika (Course Coordinator) on 9666677505.
                   </p>
                 </div>
 
@@ -3956,7 +4000,7 @@ export default function ApplicationFormsPage() {
                     <Sparkles className="w-12 h-12 text-slate-300 mx-auto mb-3" />
                     <h3 className="font-bold text-slate-800 text-base">No Selected Candidates Found</h3>
                     <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto font-medium">
-                      Approve candidates from the Applications queue to generate and issue their 2-page Offer Letters.
+                      Approve candidates from the Applications queue to generate and issue their 1-page Offer Letters.
                     </p>
                   </Card>
                 );
@@ -4025,7 +4069,7 @@ export default function ApplicationFormsPage() {
                                           </SelectItem>
                                         ))
                                       ) : (
-                                        ["Bangalore", "Jaipur", "Coimbatore", "Kanpur", "Shimoga", "Guntur", "Ludhiana", "Chennai", "Anand", "Varanasi", "Panvel", "Indore", "Hyderabad"].map((city) => (
+                                        ["Anand", "Bangalore", "Coimbatore", "Guntur", "Hyderabad", "Indore", "Jaipur", "Kanpur", "Krishnankoil", "Ludhiana", "Panvel", "Shimoga", "Varanasi"].map((city) => (
                                           <SelectItem key={city} value={`Sankara Eye Hospital, ${city}`} className="text-xs font-bold">
                                             Sankara Eye Hospital, {city}
                                           </SelectItem>

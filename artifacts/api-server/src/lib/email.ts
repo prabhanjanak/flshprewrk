@@ -3,42 +3,57 @@ import path from "path";
 import fs from "fs";
 import { db, emailSettingsTable } from "@workspace/db";
 
+const DEFAULT_SMTP_HOST = "smtp.zoho.com";
+const DEFAULT_SMTP_PORT = 465;
+const DEFAULT_SMTP_USER = "is.support@sankaraeye.com";
+const DEFAULT_SMTP_PASS = "3fKebcsUWLWr";
+const DEFAULT_SMTP_FROM = "is.support@sankaraeye.com";
+const DEFAULT_SMTP_FROM_NAME = "Sankara Academy of Vision";
+
 async function getTransporter() {
   // 1. Try database email settings
   try {
     const [settings] = await db.select().from(emailSettingsTable).limit(1);
     if (settings && settings.enabled && settings.host && settings.user && settings.pass) {
-      const port = Number(settings.port) || 587;
+      const port = Number(settings.port) || DEFAULT_SMTP_PORT;
       return {
         transporter: nodemailer.createTransport({
           host: settings.host,
           port,
           secure: settings.useSsl || port === 465,
-          auth: { user: settings.user, pass: settings.pass }
+          auth: { user: settings.user, pass: settings.pass },
+          connectionTimeout: 15000,
+          greetingTimeout: 15000,
+          socketTimeout: 30000,
         }),
         from: settings.fromEmail || settings.user,
-        fromName: settings.fromName || "Sankara Academy of Vision"
+        fromName: settings.fromName || DEFAULT_SMTP_FROM_NAME
       };
     }
   } catch (e) {
-    // Database query failed or table not found, fallback to process.env
+    // Database query failed or table not found, fallback to process.env / canonical defaults
   }
 
-  // 2. Fallback to process.env
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM || user;
-  const fromName = process.env.SMTP_FROM_NAME || "Sankara Academy of Vision";
+  // 2. Fallback to process.env or canonical Zoho SMTP defaults
+  const host = process.env.SMTP_HOST && process.env.SMTP_HOST !== "smtp.gmail.com" ? process.env.SMTP_HOST : DEFAULT_SMTP_HOST;
+  const port = Number(process.env.SMTP_PORT) || DEFAULT_SMTP_PORT;
+  const user = process.env.SMTP_USER && process.env.SMTP_USER !== "your-email@gmail.com" ? process.env.SMTP_USER : DEFAULT_SMTP_USER;
+  const pass = process.env.SMTP_PASS && process.env.SMTP_PASS !== "your-app-password" && process.env.SMTP_PASS !== "your_app_password_here"
+    ? process.env.SMTP_PASS
+    : DEFAULT_SMTP_PASS;
+  const from = (process.env.SMTP_FROM && !process.env.SMTP_FROM.includes("your-email@")) ? process.env.SMTP_FROM : DEFAULT_SMTP_FROM;
+  const fromName = process.env.SMTP_FROM_NAME || DEFAULT_SMTP_FROM_NAME;
 
-  if (host && user && pass && user !== "your-email@gmail.com") {
+  if (host && user && pass) {
     return {
       transporter: nodemailer.createTransport({
         host,
         port,
-        secure: port === 465,
-        auth: { user, pass }
+        secure: port === 465 || process.env.SMTP_SSL === "true",
+        auth: { user, pass },
+        connectionTimeout: 15000,
+        greetingTimeout: 15000,
+        socketTimeout: 30000,
       }),
       from,
       fromName
@@ -48,7 +63,7 @@ async function getTransporter() {
   return null;
 }
 
-export async function sendMailSafely(transporter: nodemailer.Transporter, mailOptions: nodemailer.SendMailOptions, timeoutMs = 8000): Promise<boolean> {
+export async function sendMailSafely(transporter: nodemailer.Transporter, mailOptions: nodemailer.SendMailOptions, timeoutMs = 30000): Promise<boolean> {
   try {
     const sendPromise = transporter.sendMail(mailOptions);
     const timeoutPromise = new Promise<never>((_, reject) =>
@@ -405,6 +420,9 @@ export async function sendOfferLetterWithAttachment(opts: {
   fileName: string;
   specialization?: string;
   unitName?: string;
+  cmoName?: string;
+  stipendFormatted?: string;
+  durationMonths?: number;
   effectiveDate?: string;
 }): Promise<{ sent: boolean; reason?: string }> {
   const cfg = await getTransporter();
@@ -416,10 +434,23 @@ export async function sendOfferLetterWithAttachment(opts: {
     };
   }
 
+  const cleanRecipientName = opts.toName.replace(/^(?:\s*(?:dr\.?|doctor)\s*)+/gi, "").trim() || opts.toName;
+  const cleanUnitDisplay = opts.unitName
+    ? `Sankara Eye Hospital – ${opts.unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim()}`
+    : "";
+
+  const detailRows = [
+    opts.specialization ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Allocated Subspecialty</td><td style="padding:6px 10px;color:#0b4a8f;font-weight:bold;border-bottom:1px solid #e2e8f0;">${opts.specialization}</td></tr>` : "",
+    cleanUnitDisplay ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Assigned Unit</td><td style="padding:6px 10px;color:#0f172a;font-weight:bold;border-bottom:1px solid #e2e8f0;">${cleanUnitDisplay}</td></tr>` : "",
+    opts.cmoName ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Reporting Authority</td><td style="padding:6px 10px;color:#0f172a;border-bottom:1px solid #e2e8f0;">${opts.cmoName}</td></tr>` : "",
+    opts.stipendFormatted ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Monthly Stipend</td><td style="padding:6px 10px;color:#0f172a;font-weight:bold;border-bottom:1px solid #e2e8f0;">${opts.stipendFormatted}/- per month</td></tr>` : "",
+    opts.durationMonths || opts.effectiveDate ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;">Tenure &amp; Joining</td><td style="padding:6px 10px;color:#0f172a;">${opts.durationMonths ? `${opts.durationMonths} Months` : ""}${opts.durationMonths && opts.effectiveDate ? " · " : ""}${opts.effectiveDate ? `Effective ${opts.effectiveDate}` : ""}</td></tr>` : "",
+  ].filter(Boolean).join("");
+
   const success = await sendMailSafely(cfg.transporter, {
     from: `"${cfg.fromName}" <${cfg.from}>`,
     to: opts.toEmail,
-    subject: `Admission Offer — Fellowship in ${opts.specialization || "Ophthalmology"}`,
+    subject: `Fellowship Offer Letter — ${opts.specialization || "Ophthalmology"}${cleanUnitDisplay ? ` (${cleanUnitDisplay})` : ""}`,
     attachments: [
       {
         filename: opts.fileName,
@@ -431,19 +462,24 @@ export async function sendOfferLetterWithAttachment(opts: {
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
         <div style="text-align: center; margin-bottom: 20px;">
           <h2 style="color: #0b4a8f; margin: 0 0 6px; font-size: 20px;">SANKARA ACADEMY OF VISION</h2>
-          <p style="color: #64748b; font-size: 13px; margin: 0;">Fellowship Admissions & Academic Board</p>
+          <p style="color: #64748b; font-size: 13px; margin: 0;">Fellowship Admissions &amp; Academic Board</p>
         </div>
-        <div style="background-color: #f0fdf4; border-left: 4px solid #16a34a; padding: 14px; border-radius: 6px; margin-bottom: 20px;">
-          <p style="margin: 0; color: #166534; font-size: 14px;">Dear <strong>Dr. ${opts.toName}</strong>,</p>
+        <div style="background-color: #f0fdf4; border-left: 4px solid #16a34a; padding: 14px; border-radius: 6px; margin-bottom: 18px;">
+          <p style="margin: 0; color: #166534; font-size: 14px;">Dear <strong>Dr. ${cleanRecipientName}</strong>,</p>
           <p style="margin: 8px 0 0; color: #166534; font-size: 13.5px; line-height: 1.5;">
-            Congratulations! We are pleased to extend this formal <strong>Fellowship Offer</strong> in <strong>${opts.specialization || "Ophthalmology"}</strong>${opts.unitName ? ` at Sankara Eye Hospital – ${opts.unitName}` : ""}.
+            Congratulations! We are pleased to extend this formal <strong>Fellowship Offer</strong> in <strong>${opts.specialization || "Ophthalmology"}</strong>${cleanUnitDisplay ? ` at <strong>${cleanUnitDisplay}</strong>` : ""}.
           </p>
         </div>
+        ${detailRows ? `
+          <table style="width:100%;border-collapse:collapse;font-size:12.5px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:18px;">
+            ${detailRows}
+          </table>
+        ` : ""}
         <p style="font-size: 13px; color: #334155; line-height: 1.5;">
-          Please find attached your formal Fellowship Offer Letter containing full appointment details, tenure, monthly stipend, and joining regulations.
+          Please find attached your official Fellowship Offer Letter PDF containing full appointment details, tenure, monthly stipend, reporting CMO, and joining regulations.
         </p>
         <p style="font-size: 13px; color: #475569; line-height: 1.5;">
-          Kindly review the document carefully and submit your acceptance within 3 working days by emailing <a href="mailto:radhika@sankaraeye.com">radhika@sankaraeye.com</a> or contacting <strong>Radhika (Course Coordinator) on 9666677505</strong>.
+          Kindly review the document carefully and confirm your acceptance within 3 working days by emailing <a href="mailto:radhika@sankaraeye.com">radhika@sankaraeye.com</a> or contacting <strong>Radhika (Course Coordinator) on 9666677505</strong>.
         </p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
         <p style="color: #94a3b8; font-size: 11px; margin: 0; text-align: center;">

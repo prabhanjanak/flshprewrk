@@ -40,34 +40,89 @@ interface Candidate {
   phone: string | null;
   status: string;
   unitId: number | null;
+  unitName?: string | null;
+  unitCmoName?: string | null;
   address: string | null;
   dateOfBirth: string | null;
   specialization?: string | null;
+  specializations?: string[];
   reviewNotes?: string | null;
+  offerSent?: boolean;
 }
 
 interface Unit {
   id: number;
   name: string;
+  code?: string;
+  city?: string | null;
+  cmoName?: string | null;
+}
+
+interface SpecialityOption {
+  id: number;
+  name: string;
   code: string;
 }
 
-const UNIT_CMO_MAP: Record<string, string> = {
-  Jaipur: "Dr. Neeraj Shah - Chief Medical Officer",
-  Bangalore: "Dr. Kaushik Murali - Chief Medical Officer",
-  Coimbatore: "Dr. R. V. Ramani - Founder & Managing Trustee",
-  Kanpur: "Dr. S. K. Rastogi - Chief Medical Officer",
-  Chennai: "Dr. Prema Raman - Senior Consultant & CMO",
-  Anand: "Dr. Bhaskar Srinivasan - Chief Medical Officer",
-  Guntur: "Dr. J. Ramaswamy - Chief Medical Officer",
-  Shimoga: "Dr. P. Hegde - Chief Medical Officer",
-  Ludhiana: "Dr. G. S. Gill - Chief Medical Officer",
-  Varanasi: "Dr. A. K. Singh - Chief Medical Officer",
-  Hyderabad: "Dr. M. S. Reddy - Chief Medical Officer",
-  Indore: "Dr. V. Sharma - Chief Medical Officer",
-  Panvel: "Dr. N. Kulkarni - Chief Medical Officer",
-  Krishnankoil: "Dr. S. Meenakshi - Chief Medical Officer",
-};
+interface OfferDraft {
+  candidateName: string;
+  candidateCode: string;
+  address: string;
+  unitId: number;
+  unitName: string;
+  cmoName: string;
+  specialization: string;
+  stipend: string;
+  duration: number;
+  effectiveDate: string;
+  interviewDate: string;
+  inductionDate: string;
+}
+
+interface SeatMatrixData {
+  units: string[];
+  rows: Array<{
+    speciality: string;
+    seats: Record<string, { total: number; allocated: number }>;
+    total: number;
+    totalAllocated: number;
+  }>;
+}
+
+const FALLBACK_SPECIALTIES = [
+  "Cornea",
+  "Glaucoma",
+  "IOL Fellowship",
+  "Medical Retina",
+  "Oculoplasty",
+  "Pediatric Ophthalmology",
+  "Phaco Refractive",
+  "Vitreo Retina",
+];
+
+function resolveCmoFromUnit(_unitName?: string | null, dbCmoName?: string | null): string {
+  if (dbCmoName && dbCmoName.trim()) return dbCmoName.trim();
+  return "Chief Medical Officer";
+}
+
+function formatStipendWordsClient(rawStipend: string): string {
+  const num = Number(String(rawStipend).replace(/[^0-9]/g, ""));
+  if (!Number.isFinite(num) || num <= 0) return "Rupees Zero Only";
+  const a = [
+    "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+    "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"
+  ];
+  const b = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+  const inWords = (n: number): string => {
+    if (n < 20) return a[n];
+    if (n < 100) return b[Math.floor(n / 10)] + (n % 10 ? " " + a[n % 10] : "");
+    if (n < 1000) return a[Math.floor(n / 100)] + " Hundred" + (n % 100 ? " and " + inWords(n % 100) : "");
+    if (n < 100000) return inWords(Math.floor(n / 1000)) + " Thousand" + (n % 1000 ? " " + inWords(n % 1000) : "");
+    if (n < 10000000) return inWords(Math.floor(n / 100000)) + " Lakh" + (n % 100000 ? " " + inWords(n % 100000) : "");
+    return inWords(Math.floor(n / 10000000)) + " Crore" + (n % 10000000 ? " " + inWords(n % 10000000) : "");
+  };
+  return `Rupees ${inWords(Math.round(num)).trim()} Only`;
+}
 
 const DEFAULT_CANDIDATE: Candidate = {
   id: 0,
@@ -90,23 +145,39 @@ function cleanDoctorName(rawName: string | null | undefined): string {
 export default function LettersPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState<"call_letters" | "offer_letters">("call_letters");
+  const [activeTab, setActiveTab] = useState<"call_letters" | "offer_letters">(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("tab") === "offer_letters" || sp.get("candidateId")) return "offer_letters";
+    }
+    return "call_letters";
+  });
 
   // Call letters search & filter
   const [searchTerm, setSearchTerm] = useState("");
   const [streamFilter, setStreamFilter] = useState<"all" | "retina" | "anterior">("all");
 
+  // Offer letters search & post-exam status filter
+  const [offerSearch, setOfferSearch] = useState("");
+  const [offerStageFilter, setOfferStageFilter] = useState<"post_exam" | "allocated" | "all">("post_exam");
+
   // Customizer state
-  const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(0);
+  const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(() => {
+    if (typeof window !== "undefined") {
+      const cid = Number(new URLSearchParams(window.location.search).get("candidateId") || 0);
+      return cid > 0 ? cid : 0;
+    }
+    return 0;
+  });
   const [customName, setCustomName] = useState<string>("Tejaswini");
   const [customCandidateCode, setCustomCandidateCode] = useState<string>("SAV-2027-001");
   const [customAddress, setCustomAddress] = useState<string>("Sankara Eye Hospital Campus, Kundalahalli Gate, Bangalore – 560037");
   const [customPhone, setCustomPhone] = useState<string>("+91 98765 43210");
   const [customEmail, setCustomEmail] = useState<string>("tejaswini@sankaraeye.com");
   const [customSpecialty, setCustomSpecialty] = useState<string>("Vitreo Retina");
-  const [customUnitId, setCustomUnitId] = useState<number>(1); // Default Bangalore
+  const [customUnitId, setCustomUnitId] = useState<number>(1);
   const [customUnitName, setCustomUnitName] = useState<string>("Bangalore");
-  const [customCmo, setCustomCmo] = useState<string>("Dr. Kaushik Murali - Chief Medical Officer");
+  const [customCmo, setCustomCmo] = useState<string>("Chief Medical Officer");
   const [customStipend, setCustomStipend] = useState<string>("40000");
   const [customEffectiveDate, setCustomEffectiveDate] = useState<string>("11.01.2027, Monday");
   const [customDuration, setCustomDuration] = useState<number>(24);
@@ -118,6 +189,8 @@ export default function LettersPage() {
   const [customInductionDate, setCustomInductionDate] = useState<string>(
     "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru"
   );
+  const [candidateOfferOverrides, setCandidateOfferOverrides] = useState<Record<number, Partial<OfferDraft>>>({});
+  const [sentOfferIds, setSentOfferIds] = useState<Set<number>>(new Set());
 
   // Loading states
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -132,7 +205,7 @@ export default function LettersPage() {
     },
   });
 
-  // Fetch Units
+  // Fetch Units (includes cmoName from DB)
   const { data: units = [] } = useQuery<Unit[]>({
     queryKey: ["units"],
     queryFn: async () => {
@@ -141,63 +214,176 @@ export default function LettersPage() {
     },
   });
 
+  // Fetch DB Specialities & live Seat Matrix
+  const { data: dbSpecialities = [] } = useQuery<SpecialityOption[]>({
+    queryKey: ["specialities"],
+    queryFn: async () => {
+      const res: any = await api.get("/specialities");
+      return res || [];
+    },
+  });
+
+  const { data: seatMatrix } = useQuery<SeatMatrixData>({
+    queryKey: ["seat-matrix-letters"],
+    queryFn: async () => {
+      const res: any = await api.get("/seat-matrix");
+      return res || { units: [], rows: [] };
+    },
+  });
+
+  const matchedSeatMatrixUnit = (() => {
+    const smUnits = seatMatrix?.units || [];
+    const curNorm = customUnitName
+      .replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "")
+      .trim()
+      .toLowerCase();
+    return smUnits.find(
+      (u) => u.toLowerCase() === curNorm || curNorm.includes(u.toLowerCase()) || u.toLowerCase().includes(curNorm)
+    ) || null;
+  })();
+
+  const selectedUnitSeatSpecs = (seatMatrix?.rows || [])
+    .map((row) => {
+      const cell = matchedSeatMatrixUnit ? row.seats?.[matchedSeatMatrixUnit] : undefined;
+      return {
+        speciality: row.speciality,
+        total: cell?.total ?? 0,
+        allocated: cell?.allocated ?? 0,
+      };
+    })
+    .filter((item) => item.total > 0);
+
+  const specialtyOptions = Array.from(
+    new Set([
+      ...selectedUnitSeatSpecs.map((s) => s.speciality),
+      ...dbSpecialities.map((s) => s.name),
+      ...FALLBACK_SPECIALTIES,
+    ])
+  ).filter(Boolean);
+
   const isRetina = (c: Candidate) => {
-    const spec = (c.specialization || c.reviewNotes || "").toLowerCase();
+    const spec = (c.specialization || c.specializations?.join(", ") || c.reviewNotes || "").toLowerCase();
     return spec.includes("retina") || spec.includes("vrs") || spec.includes("vitreo");
   };
 
   const getCandidateSpecialty = (c: Candidate) => {
     if (c.reviewNotes && c.reviewNotes.includes("Allocated to ")) {
-      return c.reviewNotes.replace("Allocated to ", "").split(" [")[0];
+      return c.reviewNotes.replace("Allocated to ", "").split(" [")[0].trim();
+    }
+    if (c.specializations && c.specializations.length > 0) {
+      return c.specializations[0];
     }
     if (c.specialization) {
       try {
         const parsed = JSON.parse(c.specialization);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed[0];
-      } catch (e) {
+      } catch {
         return c.specialization;
       }
     }
     return "Cataract & IOL";
   };
 
-  // Sync first candidate on load if candidates exist and no candidate was explicitly chosen
+  const getMatchedUnitForCandidate = (cand: Candidate): { unitId: number; unitName: string; cmoName: string } => {
+    const unitObj = cand.unitId ? units.find((u) => u.id === cand.unitId) : units[0];
+    const uId = unitObj?.id ?? cand.unitId ?? 1;
+    const uName = unitObj?.name || cand.unitName || "Bangalore";
+    const cmo = resolveCmoFromUnit(uName, unitObj?.cmoName || cand.unitCmoName);
+    return { unitId: uId, unitName: uName, cmoName: cmo };
+  };
+
+  const getEffectiveOfferDraft = (cand: Candidate): OfferDraft => {
+    const isCustomMode = cand.id === 0;
+    if (isCustomMode) {
+      return {
+        candidateName: customName || "Tejaswini",
+        candidateCode: customCandidateCode || "SAV-2027-001",
+        address: customAddress,
+        unitId: customUnitId,
+        unitName: customUnitName,
+        cmoName: customCmo,
+        specialization: customSpecialty,
+        stipend: customStipend,
+        duration: customDuration,
+        effectiveDate: customEffectiveDate,
+        interviewDate: customInterviewDate,
+        inductionDate: customInductionDate,
+      };
+    }
+
+    const baseSpec = getCandidateSpecialty(cand);
+    const isRet = baseSpec.toLowerCase().includes("retina") || baseSpec.toLowerCase().includes("vitreo") || baseSpec.toLowerCase().includes("vrs");
+    const unitInfo = getMatchedUnitForCandidate(cand);
+    const saved = candidateOfferOverrides[cand.id] || {};
+    const spec = saved.specialization ?? baseSpec;
+    const uId = saved.unitId ?? unitInfo.unitId;
+    const uObj = units.find((u) => u.id === uId);
+    const uName = saved.unitName ?? uObj?.name ?? unitInfo.unitName;
+    const cmoName = saved.cmoName ?? resolveCmoFromUnit(uName, uObj?.cmoName || (uId === cand.unitId ? cand.unitCmoName : null));
+
+    return {
+      candidateName: saved.candidateName ?? cleanDoctorName(cand.fullName),
+      candidateCode: saved.candidateCode ?? (cand.candidateCode || "SAV-2027-001"),
+      address: saved.address ?? (cand.address || "Sankara Eye Hospital Campus, Kundalahalli Gate, Bangalore – 560037"),
+      unitId: uId,
+      unitName: uName,
+      cmoName,
+      specialization: spec,
+      stipend: saved.stipend ?? "40000",
+      duration: saved.duration ?? (spec.toLowerCase().includes("retina") ? 24 : (isRet ? 24 : 18)),
+      effectiveDate: saved.effectiveDate ?? "11.01.2027, Monday",
+      interviewDate: saved.interviewDate ?? (spec.toLowerCase().includes("retina") ? "07.12.2026, Monday" : "08.12.2026, Tuesday"),
+      inductionDate: saved.inductionDate ?? "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru",
+    };
+  };
+
+  const patchActiveOfferDraft = (patch: Partial<OfferDraft>) => {
+    if (selectedCandidateId && selectedCandidateId > 0) {
+      setCandidateOfferOverrides((prev) => ({
+        ...prev,
+        [selectedCandidateId]: {
+          ...(prev[selectedCandidateId] || {}),
+          ...patch,
+        },
+      }));
+    }
+  };
+
+  // Sync selected candidate when candidates or units finish loading
   useEffect(() => {
     if (candidates.length > 0 && selectedCandidateId && selectedCandidateId > 0) {
       const found = candidates.find((c) => c.id === selectedCandidateId);
       if (found) handleSelectCandidate(found);
     }
-  }, [candidates]);
+  }, [candidates.length, units.length]);
 
   const handleSelectCandidate = (cand: Candidate) => {
     setSelectedCandidateId(cand.id);
-    setCustomCandidateCode(cand.candidateCode || "SAV-2027-001");
-    setCustomName(cleanDoctorName(cand.fullName));
-    setCustomAddress(cand.address || "Sankara Eye Hospital Campus, Kundalahalli Gate, Bangalore – 560037");
+    const draft = getEffectiveOfferDraft(cand);
+    setCustomCandidateCode(draft.candidateCode);
+    setCustomName(draft.candidateName);
+    setCustomAddress(draft.address);
     setCustomPhone(cand.phone || "");
     setCustomEmail(cand.email || "");
-
-    const spec = getCandidateSpecialty(cand);
-    setCustomSpecialty(spec);
-
-    const isRet = isRetina(cand);
-    setCustomDuration(isRet ? 24 : 18);
-    setCustomInterviewDate(isRet ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
-    setCustomInductionDate("07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru");
-    setCustomEffectiveDate("11.01.2027, Monday");
-
-    const uId = cand.unitId || 1;
-    setCustomUnitId(uId);
-    const uName = units.find((u) => u.id === uId)?.name || "Bangalore";
-    setCustomUnitName(uName);
-    setCustomCmo(UNIT_CMO_MAP[uName] || "Dr. Kaushik Murali - Chief Medical Officer");
+    setCustomSpecialty(draft.specialization);
+    setCustomDuration(draft.duration);
+    setCustomInterviewDate(draft.interviewDate);
+    setCustomInductionDate(draft.inductionDate);
+    setCustomEffectiveDate(draft.effectiveDate);
+    setCustomUnitId(draft.unitId);
+    setCustomUnitName(draft.unitName);
+    setCustomCmo(draft.cmoName);
+    setCustomStipend(draft.stipend);
   };
 
   const handleUnitChange = (uId: number) => {
+    const unitObj = units.find((u) => u.id === uId);
+    const uName = unitObj?.name || "Bangalore";
+    const matchedCmo = resolveCmoFromUnit(uName, unitObj?.cmoName);
     setCustomUnitId(uId);
-    const uName = units.find((u) => u.id === uId)?.name || "Bangalore";
     setCustomUnitName(uName);
-    setCustomCmo(UNIT_CMO_MAP[uName] || "Chief Medical Officer");
+    setCustomCmo(matchedCmo);
+    patchActiveOfferDraft({ unitId: uId, unitName: uName, cmoName: matchedCmo });
   };
 
   const filteredCandidates = candidates.filter((c) => {
@@ -317,32 +503,35 @@ export default function LettersPage() {
     }
   };
 
-  // Download Offer Letter PDF Handler
+  // Download Offer Letter PDF Handler (reads exact candidate draft so row actions never use stale React state)
   const handleDownloadOfferLetter = async (candidate?: Candidate) => {
     const target = candidate || activeCandidate || DEFAULT_CANDIDATE;
     const targetId = target?.id ?? 0;
+    const draft = getEffectiveOfferDraft(target);
 
     const key = `offer_${targetId}`;
     setDownloadingId(key);
     try {
       const token = localStorage.getItem("fellowship_token") || "";
-      const stipendNum = Number(customStipend.replace(/[^0-9]/g, "") || 40000);
-      const docName = targetId === 0 ? customName : (customName || target.fullName);
-      const code = targetId === 0 ? customCandidateCode : target.candidateCode;
+      const stipendNum = Number(String(draft.stipend).replace(/[^0-9]/g, "") || 40000);
+      const docName = draft.candidateName || target.fullName;
+      const code = draft.candidateCode || target.candidateCode || "SAV-2027-001";
+      const specSlug = (draft.specialization || "Fellowship").replace(/[^a-zA-Z0-9]+/g, "_");
 
       const queryParams = new URLSearchParams({
-        token,
+        download: "1",
         candidateName: docName ? `Dr. ${cleanDoctorName(docName)}` : "Dr. Candidate",
-        candidateCode: code || "SAV-2027-001",
-        address: customAddress || target.address || "",
-        specialization: customSpecialty,
-        unitName: customUnitName,
-        cmoName: customCmo,
+        candidateCode: code,
+        address: draft.address || target.address || "",
+        specialization: draft.specialization,
+        unitId: String(draft.unitId || ""),
+        unitName: draft.unitName,
+        cmoName: draft.cmoName,
         stipend: `Rs ${stipendNum.toLocaleString("en-IN")}`,
-        duration: String(customDuration),
-        effectiveDate: customEffectiveDate,
-        interviewDate: customInterviewDate,
-        inductionDate: customInductionDate,
+        duration: String(draft.duration),
+        effectiveDate: draft.effectiveDate,
+        interviewDate: draft.interviewDate,
+        inductionDate: draft.inductionDate,
       });
 
       const res = await fetch(`/api/candidates/${targetId}/offer-letter-pdf?${queryParams.toString()}`, {
@@ -358,7 +547,7 @@ export default function LettersPage() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Fellowship_Offer_Letter_${code || "SAV-2027-001"}_${customSpecialty.replace(/\s+/g, "_")}.pdf`;
+      a.download = `Fellowship_Offer_Letter_${code}_${specSlug}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -366,7 +555,7 @@ export default function LettersPage() {
 
       toast({
         title: "Official Offer Letter Downloaded",
-        description: `Generated with official SEF & SAV logos for Dr. ${cleanDoctorName(docName)} (Stipend: ₹${stipendNum.toLocaleString("en-IN")}).`,
+        description: `Dr. ${cleanDoctorName(docName)} · ${draft.specialization} · ${draft.unitName} · CMO: ${draft.cmoName} · Stipend: ₹${stipendNum.toLocaleString("en-IN")}`,
       });
     } catch (e: any) {
       toast({ title: "Download Failed", description: e.message, variant: "destructive" });
@@ -378,35 +567,47 @@ export default function LettersPage() {
   // Send Offer Letter Email Handler
   const handleSendOfferLetter = async (candidate?: Candidate) => {
     const target = candidate || activeCandidate;
-    if (!target) return;
+    if (!target || target.id === 0) {
+      toast({
+        title: "Select a Registered Candidate",
+        description: "Email dispatch requires a candidate from the directory with an email address.",
+        variant: "destructive",
+      });
+      return;
+    }
 
+    const draft = getEffectiveOfferDraft(target);
     const key = `send_offer_${target.id}`;
     setSendingEmailId(key);
     try {
-      const stipendNum = Number(customStipend.replace(/[^0-9]/g, "") || 40000);
+      const stipendNum = Number(String(draft.stipend).replace(/[^0-9]/g, "") || 40000);
 
       const res: any = await api.post(`/candidates/${target.id}/send-offer-letter`, {
-        candidateName: customName || target.fullName,
-        address: customAddress || target.address || "",
-        specialization: customSpecialty,
-        unitName: customUnitName,
-        cmoName: customCmo,
+        candidateName: draft.candidateName || target.fullName,
+        candidateCode: draft.candidateCode || target.candidateCode,
+        address: draft.address || target.address || "",
+        specialization: draft.specialization,
+        unitId: draft.unitId,
+        unitName: draft.unitName,
+        cmoName: draft.cmoName,
         stipend: stipendNum,
-        duration: customDuration,
-        interviewDate: customInterviewDate,
-        effectiveDate: customEffectiveDate,
-        inductionDate: customInductionDate,
+        duration: draft.duration,
+        interviewDate: draft.interviewDate,
+        effectiveDate: draft.effectiveDate,
+        inductionDate: draft.inductionDate,
       });
 
       if (res?.emailSent) {
+        setSentOfferIds((prev) => new Set(prev).add(target.id));
         toast({
-          title: "Offer Letter Sent",
-          description: `Formal Fellowship Offer Letter emailed to ${target.email}.`,
+          title: "Offer Letter Sent via Email",
+          description: `Emailed to ${target.email} (${draft.specialization} · ${draft.unitName} · ₹${stipendNum.toLocaleString("en-IN")}/mo).`,
         });
       } else {
         toast({
-          title: "Offer Letter PDF Ready",
-          description: res?.message || "Offer Letter generated. SMTP is not configured, so please download the PDF directly.",
+          title: "Email Delivery Pending / Failed",
+          description: res?.message || "Offer Letter PDF generated, but SMTP could not deliver the email. Check Email Settings.",
+          variant: "destructive",
         });
       }
       qc.invalidateQueries({ queryKey: ["candidates"] });
@@ -416,6 +617,23 @@ export default function LettersPage() {
       setSendingEmailId(null);
     }
   };
+
+  const filteredOfferCandidates = candidates.filter((c) => {
+    if (offerStageFilter === "allocated" && c.status !== "allocated") return false;
+    if (offerStageFilter === "post_exam" && c.status !== "allocated" && c.status !== "interview_completed") return false;
+    const q = offerSearch.trim().toLowerCase();
+    if (!q) return true;
+    const draft = getEffectiveOfferDraft(c);
+    return (
+      c.fullName.toLowerCase().includes(q) ||
+      c.candidateCode.toLowerCase().includes(q) ||
+      c.email.toLowerCase().includes(q) ||
+      draft.unitName.toLowerCase().includes(q) ||
+      draft.specialization.toLowerCase().includes(q)
+    );
+  });
+  const allocatedCount = candidates.filter((c) => c.status === "allocated").length;
+  const postExamCount = candidates.filter((c) => c.status === "allocated" || c.status === "interview_completed").length;
 
   return (
     <div className="p-6 lg:p-10 space-y-8 max-w-7xl mx-auto">
@@ -1115,7 +1333,7 @@ export default function LettersPage() {
                     <option value={0}>✨ On-Demand / Custom Doctor (Dr. {cleanDoctorName(customName) || "Tejaswini"})</option>
                     {candidates.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.fullName} ({c.candidateCode})
+                        {c.fullName} ({c.candidateCode}) — {c.status.replace(/_/g, " ")}
                       </option>
                     ))}
                   </select>
@@ -1131,6 +1349,7 @@ export default function LettersPage() {
                     onChange={(e) => {
                       const clean = e.target.value.replace(/^(?:\s*(?:dr\.?|doctor)\s*)+/gi, "");
                       setCustomName(clean);
+                      patchActiveOfferDraft({ candidateName: clean });
                     }}
                     placeholder="e.g. Aakanksha Bindal (do not type Dr.)"
                     className="rounded-xl border-slate-200 text-xs font-bold h-10"
@@ -1140,33 +1359,61 @@ export default function LettersPage() {
                   </span>
                 </div>
 
-                {/* 3. Specialty (Dropdown) */}
+                {/* 3. Specialty (Manual Input + Quick-Pick Datalist) */}
                 <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Allocated Subspecialty *
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-[#0b4a8f]">
+                    Allocated Subspecialty (Manual Entry) *
                   </Label>
-                  <select
+                  <Input
+                    list="offer-specialities-list"
                     value={customSpecialty}
                     onChange={(e) => {
-                      setCustomSpecialty(e.target.value);
-                      const isRet = e.target.value.toLowerCase().includes("retina");
-                      setCustomDuration(isRet ? 24 : 18);
+                      const val = e.target.value;
+                      setCustomSpecialty(val);
+                      const isRet = val.toLowerCase().includes("retina") || val.toLowerCase().includes("vitreo");
+                      const nextDur = isRet ? 24 : 18;
+                      setCustomDuration(nextDur);
+                      patchActiveOfferDraft({ specialization: val, duration: nextDur });
                     }}
-                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900 shadow-sm"
-                  >
-                    <option value="Cataract & IOL">Cataract & IOL (18 Months)</option>
-                    <option value="Vitreo Retina">Vitreo Retina (24 Months)</option>
-                    <option value="Medical Retina">Medical Retina (18 Months)</option>
-                    <option value="Cornea & External Eye Diseases">Cornea & Refractive (24 Months)</option>
-                    <option value="Glaucoma">Glaucoma (24 Months)</option>
-                    <option value="Pediatric Ophthalmology & Strabismus">Pediatric & Strabismus (24 Months)</option>
-                    <option value="Orbit & Oculoplasty">Orbit & Oculoplasty (24 Months)</option>
-                    <option value="Phaco Refractive">Phaco Refractive (24 Months)</option>
-                    <option value="Comprehensive Ophthalmology">Comprehensive Ophthalmology (18 Months)</option>
-                  </select>
+                    placeholder="Type or select speciality..."
+                    className="rounded-xl border-blue-300 bg-white text-xs font-bold text-[#0b4a8f] shadow-sm h-10"
+                  />
+                  <datalist id="offer-specialities-list">
+                    {specialtyOptions.map((sp) => (
+                      <option key={sp} value={sp} />
+                    ))}
+                  </datalist>
+                  {selectedUnitSeatSpecs.length > 0 ? (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {selectedUnitSeatSpecs.map((s) => (
+                        <button
+                          key={s.speciality}
+                          type="button"
+                          onClick={() => {
+                            const isRet = s.speciality.toLowerCase().includes("retina") || s.speciality.toLowerCase().includes("vitreo");
+                            const nextDur = isRet ? 24 : 18;
+                            setCustomSpecialty(s.speciality);
+                            setCustomDuration(nextDur);
+                            patchActiveOfferDraft({ specialization: s.speciality, duration: nextDur });
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-all ${
+                            customSpecialty.toLowerCase() === s.speciality.toLowerCase()
+                              ? "bg-[#0b4a8f] text-white border-[#0b4a8f]"
+                              : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-blue-50"
+                          }`}
+                        >
+                          {s.speciality} ({Math.max(0, s.total - s.allocated)}/{s.total})
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-[10px] text-slate-400 font-medium block">
+                      Type any speciality manually or choose from suggestions
+                    </span>
+                  )}
                 </div>
 
-                {/* 4. Hospital Unit (Dropdown) */}
+                {/* 4. Hospital Unit (Dropdown -> Auto-matches Unit CMO) */}
                 <div className="space-y-1.5">
                   <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Hospital Unit / Center *
@@ -1182,53 +1429,130 @@ export default function LettersPage() {
                       </option>
                     ))}
                   </select>
+                  <span className="text-[10px] text-emerald-700 font-semibold block">
+                    Auto-matches Unit&apos;s CMO below
+                  </span>
                 </div>
 
-                {/* 5. Address (Editable) */}
+                {/* 5. Monthly Stipend (Manual INR Input) */}
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-[#0b4a8f] flex items-center gap-1">
+                    <IndianRupee className="w-3 h-3" />
+                    Monthly Stipend (Manual INR ₹) *
+                  </Label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">₹</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      placeholder="Enter monthly stipend..."
+                      value={customStipend}
+                      onChange={(e) => {
+                        setCustomStipend(e.target.value);
+                        patchActiveOfferDraft({ stipend: e.target.value });
+                      }}
+                      className="pl-7 rounded-xl border-blue-300 bg-white text-xs font-black text-[#0b4a8f] shadow-sm h-10"
+                    />
+                  </div>
+                  <span className="text-[10px] text-slate-500 font-medium block truncate" title={formatStipendWordsClient(customStipend)}>
+                    {formatStipendWordsClient(customStipend)}
+                  </span>
+                </div>
+
+                {/* 6. Chief Medical Officer (Unit Matched, Editable) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                      Reporting Unit CMO *
+                    </Label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const unitObj = units.find((u) => u.id === customUnitId);
+                        const resetCmo = resolveCmoFromUnit(customUnitName, unitObj?.cmoName);
+                        setCustomCmo(resetCmo);
+                        patchActiveOfferDraft({ cmoName: resetCmo });
+                      }}
+                      className="text-[10px] font-bold text-[#0b4a8f] hover:underline"
+                    >
+                      Match Unit CMO
+                    </button>
+                  </div>
+                  <Input
+                    value={customCmo}
+                    onChange={(e) => {
+                      setCustomCmo(e.target.value);
+                      patchActiveOfferDraft({ cmoName: e.target.value });
+                    }}
+                    placeholder="Enter Unit CMO name (or configure in Health Units)"
+                    className="rounded-xl border-slate-200 text-xs font-semibold h-10"
+                  />
+                </div>
+
+                {/* 7. Tenure (Months) & Joining Date */}
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Duration (Months) &amp; Effective Date
+                  </Label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={customDuration}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 18;
+                        setCustomDuration(val);
+                        patchActiveOfferDraft({ duration: val });
+                      }}
+                      className="rounded-xl border-slate-200 text-xs font-bold h-10 text-center"
+                      title="Duration in Months"
+                    />
+                    <Input
+                      value={customEffectiveDate}
+                      onChange={(e) => {
+                        setCustomEffectiveDate(e.target.value);
+                        patchActiveOfferDraft({ effectiveDate: e.target.value });
+                      }}
+                      placeholder="11.01.2027, Monday"
+                      className="col-span-2 rounded-xl border-slate-200 text-xs font-medium h-10"
+                    />
+                  </div>
+                </div>
+
+                {/* 8. Interview Date */}
+                <div className="space-y-1.5">
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
+                    Interview Reference Date
+                  </Label>
+                  <Input
+                    value={customInterviewDate}
+                    onChange={(e) => {
+                      setCustomInterviewDate(e.target.value);
+                      patchActiveOfferDraft({ interviewDate: e.target.value });
+                    }}
+                    placeholder="07.12.2026, Monday"
+                    className="rounded-xl border-slate-200 text-xs font-medium h-10"
+                  />
+                </div>
+
+                {/* 9. Address (Editable) */}
                 <div className="sm:col-span-2 space-y-1.5">
                   <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Candidate Residential Address *
                   </Label>
                   <Input
                     value={customAddress}
-                    onChange={(e) => setCustomAddress(e.target.value)}
+                    onChange={(e) => {
+                      setCustomAddress(e.target.value);
+                      patchActiveOfferDraft({ address: e.target.value });
+                    }}
                     placeholder="e.g. HINDI VIDHYA BHAWAN KE PASS, WARD NO 32, SIKAR"
                     className="rounded-xl border-slate-200 text-xs font-medium h-10"
                   />
                 </div>
 
-                {/* 6. Monthly Stipend (Editable Blank Box in INR) */}
-                <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase tracking-widest text-[#0b4a8f] flex items-center gap-1">
-                    <IndianRupee className="w-3 h-3" />
-                    Monthly Stipend (INR ₹) *
-                  </Label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-400 text-xs">₹</span>
-                    <Input
-                      type="number"
-                      placeholder="e.g. 40000"
-                      value={customStipend}
-                      onChange={(e) => setCustomStipend(e.target.value)}
-                      className="pl-7 rounded-xl border-blue-300 bg-white text-xs font-black text-[#0b4a8f] shadow-sm h-10"
-                    />
-                  </div>
-                </div>
-
-                {/* 7. Chief Medical Officer (Editable) */}
-                <div className="space-y-1.5">
-                  <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
-                    Reporting Chief Medical Officer *
-                  </Label>
-                  <Input
-                    value={customCmo}
-                    onChange={(e) => setCustomCmo(e.target.value)}
-                    placeholder="e.g. Dr. Neeraj Shah - Chief Medical Officer"
-                    className="rounded-xl border-slate-200 text-xs font-medium h-10"
-                  />
-                </div>
-
-                {/* 8. Mandatory Induction (Editable) */}
+                {/* 10. Mandatory Induction (Editable) */}
                 <div className="sm:col-span-2 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
@@ -1240,7 +1564,10 @@ export default function LettersPage() {
                   </div>
                   <Input
                     value={customInductionDate}
-                    onChange={(e) => setCustomInductionDate(e.target.value)}
+                    onChange={(e) => {
+                      setCustomInductionDate(e.target.value);
+                      patchActiveOfferDraft({ inductionDate: e.target.value });
+                    }}
                     placeholder="e.g. 07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru"
                     className="rounded-xl border-slate-200 text-xs font-semibold h-10"
                   />
@@ -1254,7 +1581,7 @@ export default function LettersPage() {
                     <FileCheck className="w-4 h-4 text-[#0b4a8f]" />
                     Official Document Layout Preview
                   </span>
-                  <span className="text-[10px] text-slate-500 font-medium">Standard Letter Size (612 × 792 pt)</span>
+                  <span className="text-[10px] text-slate-500 font-medium">A4 Institutional Format (1 Page)</span>
                 </div>
 
                 {/* Document Paper Mockup */}
@@ -1420,22 +1747,60 @@ export default function LettersPage() {
             </CardContent>
           </Card>
 
-          {/* Directory of Approved Doctors for Offer Letters */}
+          {/* Directory of Post-Exam & Candidate Doctors for Offer Letters */}
           <Card className="rounded-2xl border-slate-200/80 bg-white shadow-sm overflow-hidden">
-            <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50">
-              <div className="flex items-center justify-between">
+            <CardHeader className="pb-3 border-b border-slate-100 bg-slate-50/50 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <CardTitle className="text-sm font-black text-slate-900 flex items-center gap-2">
                     <Users className="w-4 h-4 text-[#0b4a8f]" />
-                    Approved Doctors Directory — 1-Click Offer Actions
+                    Post-Exam Offer Letters Directory — Configure, Download PDF &amp; Email
                   </CardTitle>
                   <CardDescription className="text-xs text-slate-500 font-medium mt-0.5">
-                    Click <strong>"Configure"</strong> to populate the generator above, or 1-click download/email the official Offer Letter PDF.
+                    Click <strong>&ldquo;Configure&rdquo;</strong> to edit <strong>Unit, Unit CMO, Speciality &amp; Stipend</strong> above — each row keeps its configured offer details.
                   </CardDescription>
                 </div>
-                <Badge variant="outline" className="text-xs font-bold bg-white text-slate-700">
-                  {candidates.length} Total Candidates
+                <Badge variant="outline" className="text-xs font-bold bg-white text-slate-700 self-start sm:self-auto">
+                  {filteredOfferCandidates.length} Shown ({candidates.length} Total)
                 </Badge>
+              </div>
+
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <Input
+                    placeholder="Search name, code, unit, speciality..."
+                    value={offerSearch}
+                    onChange={(e) => setOfferSearch(e.target.value)}
+                    className="pl-9 h-9 rounded-xl border-slate-200 bg-white text-xs font-medium"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Button
+                    size="sm"
+                    variant={offerStageFilter === "post_exam" ? "default" : "outline"}
+                    onClick={() => setOfferStageFilter("post_exam")}
+                    className={`rounded-xl text-xs font-bold h-8 ${offerStageFilter === "post_exam" ? "bg-[#0b4a8f] text-white" : ""}`}
+                  >
+                    Post-Exam ({postExamCount})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={offerStageFilter === "allocated" ? "default" : "outline"}
+                    onClick={() => setOfferStageFilter("allocated")}
+                    className={`rounded-xl text-xs font-bold h-8 ${offerStageFilter === "allocated" ? "bg-emerald-700 text-white" : "text-emerald-700"}`}
+                  >
+                    Selected ({allocatedCount})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={offerStageFilter === "all" ? "default" : "outline"}
+                    onClick={() => setOfferStageFilter("all")}
+                    className={`rounded-xl text-xs font-bold h-8 ${offerStageFilter === "all" ? "bg-slate-900 text-white" : ""}`}
+                  >
+                    All Candidates ({candidates.length})
+                  </Button>
+                </div>
               </div>
             </CardHeader>
 
@@ -1443,89 +1808,64 @@ export default function LettersPage() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/75 text-[10px] font-black uppercase tracking-wider text-slate-500">
-                    <th className="py-3 px-4">Doctor Name</th>
-                    <th className="py-3 px-4">Allocated Specialty</th>
-                    <th className="py-3 px-4">Assigned Hospital Unit</th>
-                    <th className="py-3 px-4">Duration & Stipend</th>
+                    <th className="py-3 px-4">Doctor Name &amp; Stage</th>
+                    <th className="py-3 px-4">Subspecialty (Manual)</th>
+                    <th className="py-3 px-4">Hospital Unit &amp; CMO</th>
+                    <th className="py-3 px-4">Duration &amp; Stipend</th>
                     <th className="py-3 px-4 text-right">Offer Letter Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
-                  {candidates.length === 0 ? (
-                    <tr className="bg-blue-50/30">
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-900 flex items-center gap-2">
-                          Dr. {cleanDoctorName(customName || "Tejaswini")}
-                          <Badge className="bg-purple-100 text-purple-700 text-[9px] font-black uppercase">
-                            On-Demand Doctor
-                          </Badge>
-                        </div>
-                        <div className="text-[10px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
-                          <span>{customEmail}</span>
-                        </div>
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-800">{customSpecialty}</div>
-                        <span className="text-[10px] text-slate-500">{customDuration} Months</span>
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-slate-900 flex items-center gap-1">
-                          <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                          Sankara Eye Hospital – {customUnitName}
-                        </div>
-                      </td>
-
-                      <td className="py-3.5 px-4">
-                        <div className="font-black text-[#0b4a8f] flex items-center gap-1">
-                          <IndianRupee className="w-3 h-3" />
-                          {Number(customStipend || 40000).toLocaleString("en-IN")} / month
-                        </div>
-                        <span className="text-[10px] text-slate-400">Customizable in editor</span>
-                      </td>
-
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            size="sm"
-                            variant="default"
-                            className="rounded-xl text-xs font-bold h-8 px-3 bg-[#0b4a8f] text-white"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 mr-1" />
-                            Active in Preview
-                          </Button>
-
+                  {filteredOfferCandidates.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center space-y-2">
+                        <p className="text-sm font-bold text-slate-700">
+                          {candidates.length === 0
+                            ? "No registered candidates found."
+                            : "No candidates match the selected Post-Exam filter."}
+                        </p>
+                        {candidates.length > 0 && offerStageFilter !== "all" && (
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={downloadingId === `offer_0`}
-                            onClick={() => handleDownloadOfferLetter()}
-                            className="rounded-xl border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold h-8 px-3 cursor-pointer"
+                            onClick={() => setOfferStageFilter("all")}
+                            className="rounded-xl text-xs font-bold"
                           >
-                            {downloadingId === `offer_0` ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5 mr-1 text-slate-500" />
-                            )}
-                            PDF
+                            Show All Candidates ({candidates.length})
                           </Button>
-                        </div>
+                        )}
                       </td>
                     </tr>
                   ) : (
-                    candidates.map((cand) => {
-                      const specialty = getCandidateSpecialty(cand);
-                      const isRet = isRetina(cand);
-                      const unitName = units.find((u) => u.id === cand.unitId)?.name || "Jaipur";
+                    filteredOfferCandidates.map((cand) => {
+                      const draft = getEffectiveOfferDraft(cand);
+                      const stipendNum = Number(String(draft.stipend).replace(/[^0-9]/g, "") || 40000);
                       const isSelected = selectedCandidateId === cand.id;
                       const isDownloading = downloadingId === `offer_${cand.id}`;
                       const isSending = sendingEmailId === `send_offer_${cand.id}`;
+                      const isSent = Boolean(cand.offerSent || sentOfferIds.has(cand.id));
 
                       return (
                       <tr key={cand.id} className={`hover:bg-slate-50/60 transition-colors ${isSelected ? "bg-blue-50/40" : ""}`}>
                         <td className="py-3 px-4">
-                          <div className="font-bold text-slate-900">{cand.fullName}</div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-slate-900">Dr. {cleanDoctorName(cand.fullName)}</span>
+                            {cand.status === "allocated" && (
+                              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[9px] font-black uppercase">
+                                Selected
+                              </Badge>
+                            )}
+                            {cand.status === "interview_completed" && (
+                              <Badge className="bg-blue-100 text-blue-800 border-blue-200 text-[9px] font-black uppercase">
+                                Interviewed
+                              </Badge>
+                            )}
+                            {isSent && (
+                              <Badge className="bg-purple-100 text-purple-800 border-purple-200 text-[9px] font-black uppercase">
+                                <CheckCircle2 className="w-2.5 h-2.5 mr-1" /> Offer Emailed
+                              </Badge>
+                            )}
+                          </div>
                           <div className="text-[10px] text-slate-500 font-mono flex items-center gap-1.5 mt-0.5">
                             <span className="font-bold text-[#0b4a8f]">{cand.candidateCode}</span>
                             <span>•</span>
@@ -1534,23 +1874,28 @@ export default function LettersPage() {
                         </td>
 
                         <td className="py-3 px-4">
-                          <div className="font-bold text-slate-800">{specialty}</div>
-                          <span className="text-[10px] text-slate-500">{isRet ? "24 Months" : "18 Months"}</span>
+                          <div className="font-bold text-slate-800">{draft.specialization}</div>
+                          <span className="text-[10px] text-slate-500">{draft.duration} Months</span>
                         </td>
 
                         <td className="py-3 px-4">
                           <div className="font-bold text-slate-900 flex items-center gap-1">
-                            <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                            Sankara Eye Hospital – {unitName}
+                            <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>Sankara Eye Hospital – {draft.unitName}</span>
                           </div>
+                          <span className="text-[10px] text-indigo-700 font-semibold block truncate max-w-[230px]" title={draft.cmoName}>
+                            CMO: {draft.cmoName}
+                          </span>
                         </td>
 
                         <td className="py-3 px-4">
                           <div className="font-black text-[#0b4a8f] flex items-center gap-1">
                             <IndianRupee className="w-3 h-3" />
-                            40,000 / month
+                            {stipendNum.toLocaleString("en-IN")} / month
                           </div>
-                          <span className="text-[10px] text-slate-400">Standard institutional rate</span>
+                          <span className="text-[10px] text-slate-400">
+                            {candidateOfferOverrides[cand.id] ? "Custom configured" : "Default / Standard"}
+                          </span>
                         </td>
 
                         <td className="py-3 px-4 text-right">
@@ -1564,7 +1909,7 @@ export default function LettersPage() {
                               }`}
                             >
                               <Edit3 className="w-3.5 h-3.5 mr-1" />
-                              {isSelected ? "Active in Preview" : "Configure"}
+                              {isSelected ? "Editing Above" : "Configure"}
                             </Button>
 
                             <Button
@@ -1573,7 +1918,7 @@ export default function LettersPage() {
                               disabled={isDownloading}
                               onClick={() => {
                                 handleSelectCandidate(cand);
-                                handleDownloadOfferLetter(cand);
+                                void handleDownloadOfferLetter(cand);
                               }}
                               className="rounded-xl border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold h-8 px-3 cursor-pointer"
                             >
@@ -1590,7 +1935,7 @@ export default function LettersPage() {
                               disabled={isSending}
                               onClick={() => {
                                 handleSelectCandidate(cand);
-                                handleSendOfferLetter(cand);
+                                void handleSendOfferLetter(cand);
                               }}
                               className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold h-8 px-3 shadow-sm cursor-pointer"
                             >
@@ -1599,7 +1944,7 @@ export default function LettersPage() {
                               ) : (
                                 <Mail className="w-3.5 h-3.5 mr-1" />
                               )}
-                              Send Gmail
+                              {isSent ? "Resend Email" : "Send Email"}
                             </Button>
                           </div>
                         </td>

@@ -603,7 +603,7 @@ export default function CandidatesPage() {
   const handleDownloadOfferLetter = async (c: Candidate) => {
     try {
       const token = localStorage.getItem("fellowship_token") || "";
-      const res = await fetch(`/api/candidates/${c.id}/offer-letter-pdf?token=${token}`, {
+      const res = await fetch(`/api/candidates/${c.id}/offer-letter-pdf?download=1`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) {
@@ -629,6 +629,36 @@ export default function CandidatesPage() {
         description: e.response?.data?.error || e.message,
         variant: "destructive",
       });
+    }
+  };
+
+  const downloadCandidatesZip = async () => {
+    try {
+      const token = localStorage.getItem("fellowship_token");
+      toast({ title: "Preparing Applications ZIP", description: "Generating candidate dossier PDFs grouped by speciality..." });
+      const res = await fetch("/api/candidates/export-zip", {
+        headers: { Authorization: token ? `Bearer ${token}` : "" },
+      });
+      if (!res.ok) {
+        let errMsg = `Server error ${res.status}`;
+        try {
+          const body = await res.json();
+          errMsg = body.error || body.message || errMsg;
+        } catch {}
+        throw new Error(errMsg);
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Candidate_Applications_By_Speciality_${new Date().toISOString().split("T")[0]}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast({ title: "ZIP Export Complete", description: "All candidate dossiers downloaded in speciality folders." });
+    } catch (e: any) {
+      toast({ title: "ZIP Download Failed", description: e.message || "Failed to generate ZIP.", variant: "destructive" });
     }
   };
 
@@ -959,7 +989,7 @@ export default function CandidatesPage() {
                   <Download className="h-3.5 w-3.5" /> Dossiers PDF
                 </Button>
                 <Button 
-                  onClick={() => window.open(`/api/candidates/export-zip?token=${localStorage.getItem("fellowship_token")}`, "_blank")}
+                  onClick={downloadCandidatesZip}
                   className="bg-white/10 hover:bg-white/20 text-white transition-all shadow-sm gap-2 border-white/20 rounded-xl h-10 px-4 font-bold text-xs"
                   title="Download all candidate application dossier PDFs in a single ZIP package"
                 >

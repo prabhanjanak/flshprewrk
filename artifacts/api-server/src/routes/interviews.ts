@@ -970,10 +970,10 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
           "Candidate Code": c.candidateCode,
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "—",
-          "MCQ Marks (/50)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "—",
-          "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "—",
+          "MCQ Marks (/40)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "—",
           "Doctor Viva (/50)": consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending",
-          "Final Score": totalScore != null ? Number(totalScore.toFixed(2)) : null,
+          "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "—",
+          "Total (/100)": totalScore != null ? Number(totalScore.toFixed(2)) : null,
           "Rank": 0, // Will be filled after sorting
           "Status": status,
           "Panel": panelName,
@@ -983,40 +983,39 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
       }
     }
 
-    // Sort stably: non-null Final Score first, descending order
+    // Sort stably: non-null Total first, descending order
     rawRows.sort((a, b) => {
-      if (a["Final Score"] === null && b["Final Score"] === null) return 0;
-      if (a["Final Score"] === null) return 1;
-      if (b["Final Score"] === null) return -1;
-      return b["Final Score"] - a["Final Score"];
+      if (a["Total (/100)"] === null && b["Total (/100)"] === null) return 0;
+      if (a["Total (/100)"] === null) return 1;
+      if (b["Total (/100)"] === null) return -1;
+      return b["Total (/100)"] - a["Total (/100)"];
     });
 
     // Populate the Rank column
     let rank = 1;
     for (let i = 0; i < rawRows.length; i++) {
-      if (rawRows[i]["Final Score"] !== null) {
+      if (rawRows[i]["Total (/100)"] !== null) {
         rawRows[i]["Rank"] = rank++;
       } else {
         rawRows[i]["Rank"] = "—";
       }
     }
 
-    // Format for display
+    // Format for display (clean separate columns for Specialty & each Mark)
     const finalRows = rawRows.map(row => ({
       "Candidate Name": row["Candidate Name"],
+      "Candidate Code": row["Candidate Code"],
       "Specialty": row["Specialty"],
-      "MCQ Marks": row["MCQ Marks"],
-      "Mind Mapping Marks": row["Mind Mapping Marks"],
-      "Doctor 1 Marks": row["Doctor 1 Marks"],
-      "Doctor 2 Marks": row["Doctor 2 Marks"],
-      "Doctor 3 Marks": row["Doctor 3 Marks"],
-      "Doctor 4 Marks": row["Doctor 4 Marks"],
-      "Average Viva": row["Average Viva"],
-      "Final Score": row["Final Score"] !== null ? Number(row["Final Score"].toFixed(2)) : "—",
+      "Preference #": row["Preference #"],
+      "MCQ Marks (/40)": row["MCQ Marks (/40)"],
+      "Doctor Viva (/50)": row["Doctor Viva (/50)"],
+      "Mind Matter (/10)": row["Mind Matter (/10)"],
+      "Total (/100)": row["Total (/100)"] !== null ? Number(row["Total (/100)"].toFixed(2)) : "—",
       "Rank": row["Rank"],
       "Status": row["Status"],
       "Panel": row["Panel"],
-      "Evaluators": row["Evaluators"]
+      "Speciality Panel Doctor": row["Speciality Panel Doctor"],
+      "Mind Matter Evaluator": row["Mind Matter Evaluator"]
     }));
 
     const wb = XLSX.utils.book_new();
@@ -1132,10 +1131,10 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
         "Code": spec.code,
         "Total Candidates": specCandidates.length,
         "VIVA Evaluated": vivaScores.length,
-        "Avg MCQ (Max 50)": avg(mcqScores) ?? "—",
+        "Avg MCQ (Max 40)": avg(mcqScores) ?? "—",
         "Avg VIVA (Max 50)": avg(vivaScores) ?? "—",
         "Avg Mind Matter (Max 10)": avg(mindScores) ?? "—",
-        "Avg Total (Max 110)": avgTotal.length > 0 ? Math.round(avgTotal.reduce((a, b) => a + b, 0) / avgTotal.length * 10) / 10 : "—",
+        "Avg Total (Max 100)": avgTotal.length > 0 ? Math.round(avgTotal.reduce((a, b) => a + b, 0) / avgTotal.length * 10) / 10 : "—",
       };
     });
 
@@ -1161,11 +1160,11 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
           "Specialty": spec.name,
           "Candidate Name": c.fullName,
           "Candidate Code": c.candidateCode,
-          "MCQ (Max 50)": mcq != null ? Number(mcq.toFixed(1)) : "—",
-          "Mind Matter (Max 10)": mm != null ? Number(mm.toFixed(1)) : "—",
+          "MCQ (Max 40)": mcq != null ? Number(mcq.toFixed(1)) : "—",
           "Doctor Viva (Max 50)": viva != null ? Number(viva.toFixed(1)) : "Pending",
+          "Mind Matter (Max 10)": mm != null ? Number(mm.toFixed(1)) : "—",
           "Panel Doctor": evaluatorName,
-          "Total (Max 110)": (mcq !== null || viva !== null || mm !== null) ? Math.round(total * 10) / 10 : "—",
+          "Total (Max 100)": (mcq !== null || viva !== null || mm !== null) ? Math.round(total * 10) / 10 : "—",
           "Status": c.status,
         };
         detailRows.push(row);
@@ -1175,8 +1174,8 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
     // Sort by specialty then by total desc
     detailRows.sort((a, b) => {
       if (a["Specialty"] !== b["Specialty"]) return (a["Specialty"] as string).localeCompare(b["Specialty"]);
-      const ta = typeof a["Total (Max 110)"] === "number" ? a["Total (Max 110)"] : -1;
-      const tb = typeof b["Total (Max 110)"] === "number" ? b["Total (Max 110)"] : -1;
+      const ta = typeof a["Total (Max 100)"] === "number" ? a["Total (Max 100)"] : -1;
+      const tb = typeof b["Total (Max 100)"] === "number" ? b["Total (Max 100)"] : -1;
       return tb - ta;
     });
 

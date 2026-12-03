@@ -74,9 +74,13 @@ export default function RankingsPage() {
 
   const [selectedProgram, setSelectedProgram] = useState<string>(activeProgramId ? String(activeProgramId) : "");
   const [selectedSpeciality, setSelectedSpeciality] = useState<string>("all");
+  const [selectedSegment, setSelectedSegment] = useState<string>("all");
   const [selectedExam, setSelectedExam] = useState<string>("all");
+  const [selectedVivaStatus, setSelectedVivaStatus] = useState<string>("all");
+  const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedCandidateId, setSelectedCandidateId] = useState<number | null>(null);
+  const [exportingType, setExportingType] = useState<"excel" | "pdf" | "attendance" | null>(null);
 
   const token = typeof window !== "undefined" ? localStorage.getItem("fellowship_token") : "";
 
@@ -115,24 +119,42 @@ export default function RankingsPage() {
     enabled: !!selectedProgram,
   });
 
-  // Fetch Rankings based on selectedProgram, selectedSpeciality, and exam cycle
+  const buildFilterQueryString = (includeAllExportFilters: boolean = true) => {
+    const params = new URLSearchParams();
+    params.set("programId", selectedProgram);
+    if (selectedSpeciality && selectedSpeciality !== "all") params.set("specialityId", selectedSpeciality);
+    if (includeAllExportFilters) {
+      if (selectedSegment && selectedSegment !== "all") params.set("segment", selectedSegment);
+      if (selectedExam && selectedExam !== "all") params.set("examId", selectedExam);
+      if (selectedVivaStatus && selectedVivaStatus !== "all") params.set("vivaStatus", selectedVivaStatus);
+      if (selectedStatus && selectedStatus !== "all") params.set("status", selectedStatus);
+      if (searchQuery.trim()) params.set("q", searchQuery.trim());
+    }
+    return params.toString();
+  };
+
+  // Fetch Rankings based on all active filters
   const { data: rankings = [], isLoading, refetch: refetchRankings, isFetching } = useQuery<CandidateRank[]>({
-    queryKey: ["rankings", selectedProgram, selectedSpeciality, selectedExam],
+    queryKey: ["rankings", selectedProgram, selectedSpeciality, selectedSegment, selectedExam, selectedVivaStatus, selectedStatus],
     queryFn: () => {
-      const specParam = selectedSpeciality && selectedSpeciality !== "all" ? `&specialityId=${selectedSpeciality}` : "";
-      const examParam = selectedExam && selectedExam !== "all" ? `&examId=${selectedExam}` : "";
-      const url = `/rankings?programId=${selectedProgram}${specParam}${examParam}`;
-      return api.get<CandidateRank[]>(url);
+      const params = new URLSearchParams();
+      params.set("programId", selectedProgram);
+      if (selectedSpeciality && selectedSpeciality !== "all") params.set("specialityId", selectedSpeciality);
+      if (selectedSegment && selectedSegment !== "all") params.set("segment", selectedSegment);
+      if (selectedExam && selectedExam !== "all") params.set("examId", selectedExam);
+      if (selectedVivaStatus && selectedVivaStatus !== "all") params.set("vivaStatus", selectedVivaStatus);
+      if (selectedStatus && selectedStatus !== "all") params.set("status", selectedStatus);
+      return api.get<CandidateRank[]>(`/rankings?${params.toString()}`);
     },
     enabled: !!selectedProgram,
   });
 
-  // Filter and Sort Candidates by Total Score and Tie-Breakers
+  // Filter locally for instant search + Sort Candidates by Total Score and Tie-Breakers
   const sortedRankings = useMemo(() => {
     let list = [...rankings];
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
-      list = list.filter(r => 
+      list = list.filter(r =>
         r.fullName?.toLowerCase().includes(q) ||
         r.candidateCode?.toLowerCase().includes(q) ||
         r.email?.toLowerCase().includes(q) ||
@@ -149,11 +171,68 @@ export default function RankingsPage() {
     });
   }, [rankings, searchQuery]);
 
+  const downloadExportFile = async (
+    kind: "excel" | "pdf" | "attendance",
+    endpoint: string,
+    fallbackFilename: string,
+    successTitle: string
+  ) => {
+    if (!selectedProgram) return;
+    setExportingType(kind);
+    try {
+      const res = await fetch(endpoint, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        throw new Error(errText || `Download failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("content-disposition") || "";
+      const match = cd.match(/filename="?([^"]+)"?/i);
+      const filename = match?.[1] || fallbackFilename;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast({ title: successTitle, description: `Downloaded ${filename}` });
+    } catch (err: any) {
+      toast({ title: "Download failed", description: err?.message || "Could not export file", variant: "destructive" });
+    } finally {
+      setExportingType(null);
+    }
+  };
+
   const handleExportExcel = () => {
-    const specParam = selectedSpeciality && selectedSpeciality !== "all" ? `&specialityId=${selectedSpeciality}` : "";
-    const examParam = selectedExam && selectedExam !== "all" ? `&examId=${selectedExam}` : "";
-    window.open(`/api/rankings/export?programId=${selectedProgram}${specParam}${examParam}&token=${token}`, "_blank");
-    toast({ title: "Export Protocol Triggered", description: "Downloading candidate merit ranking workbook..." });
+    void downloadExportFile(
+      "excel",
+      `/api/rankings/export?${buildFilterQueryString(true)}`,
+      `Rankings_${selectedSpeciality !== "all" ? "Filtered" : "All"}.xlsx`,
+      "Rank Sheet Excel Downloaded"
+    );
+  };
+
+  const handleExportPdf = () => {
+    void downloadExportFile(
+      "pdf",
+      `/api/rankings/export-pdf?${buildFilterQueryString(true)}`,
+      `Merit_Rank_Sheet.pdf`,
+      "Rank Sheet PDF Downloaded"
+    );
+  };
+
+  const handleExportAttendancePdf = () => {
+    void downloadExportFile(
+      "attendance",
+      `/api/candidates/attendance-sheet-pdf?${buildFilterQueryString(false)}`,
+      `Attendance_Sheet.pdf`,
+      "Attendance Sheet PDF Downloaded"
+    );
   };
 
   const currentSpecName = selectedSpeciality === "all" 
@@ -190,31 +269,25 @@ export default function RankingsPage() {
               <>
                 <Button 
                   onClick={handleExportExcel}
+                  disabled={exportingType !== null}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider rounded-xl h-11 px-4 shadow-lg gap-2"
                 >
-                  <Download className="h-4 w-4" /> Rank Sheet (Excel)
+                  {exportingType === "excel" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Rank Sheet (Excel)
                 </Button>
                 <Button
-                  onClick={() => {
-                    const specParam = selectedSpeciality && selectedSpeciality !== "all" ? `&specialityId=${selectedSpeciality}` : "";
-                    const examParam = selectedExam && selectedExam !== "all" ? `&examId=${selectedExam}` : "";
-                    window.open(`/api/rankings/export-pdf?programId=${selectedProgram}${specParam}${examParam}&token=${token}`, "_blank");
-                    toast({ title: "Generating Rank Sheet PDF", description: "Downloading official Merit Rank Sheet..." });
-                  }}
+                  onClick={handleExportPdf}
+                  disabled={exportingType !== null}
                   className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs uppercase tracking-wider rounded-xl h-11 px-4 shadow-lg gap-2"
                 >
-                  <FileText className="h-4 w-4" /> Rank Sheet (PDF)
+                  {exportingType === "pdf" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />} Rank Sheet (PDF)
                 </Button>
                 <Button
-                  onClick={() => {
-                    const specParam = selectedSpeciality && selectedSpeciality !== "all" ? `&specialityId=${selectedSpeciality}` : "";
-                    window.open(`/api/candidates/attendance-sheet-pdf?programId=${selectedProgram}${specParam}&token=${token}`, "_blank");
-                    toast({ title: "Final Attendance Sheet", description: "Generating speciality-wise attendance sheet PDF..." });
-                  }}
+                  onClick={handleExportAttendancePdf}
+                  disabled={exportingType !== null}
                   variant="outline"
                   className="bg-white/10 hover:bg-white/20 text-white border-white/25 font-bold text-xs uppercase tracking-wider rounded-xl h-11 px-4 shadow-sm gap-2"
                 >
-                  <FileText className="h-4 w-4 text-orange-300" /> Attendance Sheet (PDF)
+                  {exportingType === "attendance" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4 text-orange-300" />} Attendance Sheet (PDF)
                 </Button>
               </>
             )}
@@ -231,28 +304,49 @@ export default function RankingsPage() {
         </div>
       </div>
 
-      {/* ── 3-STEP FILTER BAR ──────────────────────────────────────── */}
+      {/* ── FILTER BAR ──────────────────────────────────────── */}
       <Card className="border border-slate-200 shadow-sm bg-white p-6 rounded-[24px]">
         <div className="space-y-4">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <Filter className="h-4 w-4 text-orange-500" />
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
-              Filter Rank List by Program, Specialization & Exam Cycle
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Filter className="h-4 w-4 text-orange-500" />
+              <h3 className="text-xs font-black uppercase tracking-wider text-slate-800">
+                Filter Rank List &amp; Exports (Program, Specialization, Segment, Status &amp; Search)
+              </h3>
+            </div>
+            {(selectedSpeciality !== "all" || selectedSegment !== "all" || selectedExam !== "all" || selectedVivaStatus !== "all" || selectedStatus !== "all" || searchQuery.trim() !== "") && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSelectedSpeciality("all");
+                  setSelectedSegment("all");
+                  setSelectedExam("all");
+                  setSelectedVivaStatus("all");
+                  setSelectedStatus("all");
+                  setSearchQuery("");
+                }}
+                className="h-8 px-3 rounded-lg text-[11px] font-bold text-orange-700 hover:bg-orange-50"
+              >
+                Reset Filters
+              </Button>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3.5">
             
             {/* Step 1: Program */}
             <div className="space-y-1.5">
               <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                1. Select Program
+                1. Program
               </Label>
               <Select 
                 value={selectedProgram} 
                 onValueChange={(val) => { 
                   setSelectedProgram(val); 
                   setSelectedSpeciality("all"); 
+                  setSelectedSegment("all");
                   setSelectedExam("all"); 
                 }}
               >
@@ -272,7 +366,7 @@ export default function RankingsPage() {
             {/* Step 2: Specialization */}
             <div className="space-y-1.5">
               <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                2. Select Specialization
+                2. Specialization
               </Label>
               <Select 
                 value={selectedSpeciality} 
@@ -283,7 +377,7 @@ export default function RankingsPage() {
                 </SelectTrigger>
                 <SelectContent className="rounded-xl">
                   <SelectItem value="all" className="text-xs font-bold text-orange-600">
-                    ★ All Specializations (Overall Merit)
+                    ★ All Specializations
                   </SelectItem>
                   {specialities.map((s) => (
                     <SelectItem key={s.id} value={String(s.id)} className="text-xs font-semibold">
@@ -294,14 +388,31 @@ export default function RankingsPage() {
               </Select>
             </div>
 
-            {/* Step 3: Exam Cycle */}
+            {/* Step 3: Segment */}
             <div className="space-y-1.5">
               <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                3. Select Exam / Stage
+                3. Track / Segment
+              </Label>
+              <Select value={selectedSegment} onValueChange={setSelectedSegment}>
+                <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-slate-50/50 font-bold text-xs focus:ring-orange-500">
+                  <SelectValue placeholder="All Tracks" />
+                </SelectTrigger>
+                <SelectContent className="rounded-xl">
+                  <SelectItem value="all" className="text-xs font-semibold">All Tracks</SelectItem>
+                  <SelectItem value="Anterior" className="text-xs font-semibold">Anterior Segment</SelectItem>
+                  <SelectItem value="Retina" className="text-xs font-semibold">Retina &amp; Vitreous</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {/* Step 4: Exam Cycle */}
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                4. Exam / Stage
               </Label>
               <Select value={selectedExam} onValueChange={setSelectedExam}>
                 <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-slate-50/50 font-bold text-xs focus:ring-orange-500">
-                  <SelectValue placeholder="All Examination Cycles" />
+                  <SelectValue placeholder="All Cycles" />
                 </SelectTrigger>
                 <SelectContent className="rounded-xl">
                   <SelectItem value="all" className="text-xs font-semibold">
@@ -316,10 +427,42 @@ export default function RankingsPage() {
               </Select>
             </div>
 
-            {/* Step 4: Candidate Search */}
+            {/* Step 5: Viva & Admission Status */}
             <div className="space-y-1.5">
               <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                Search Candidate
+                5. Viva &amp; Selection
+              </Label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Select value={selectedVivaStatus} onValueChange={setSelectedVivaStatus}>
+                  <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-slate-50/50 font-bold text-xs focus:ring-orange-500">
+                    <SelectValue placeholder="Viva" />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-xl">
+                    <SelectItem value="all" className="text-xs font-semibold">All Viva</SelectItem>
+                    <SelectItem value="evaluated" className="text-xs font-semibold">Evaluated</SelectItem>
+                    <SelectItem value="pending" className="text-xs font-semibold">Pending</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Select value={selectedStatus} onValueChange={setSelectedStatus}>
+                  <SelectTrigger className="h-11 rounded-xl border-slate-200 bg-slate-50/50 font-bold text-xs focus:ring-orange-500">
+                    <SelectValue placeholder="Status" />
+                  </SelectTrigger>
+                  <SelectContent className="rounded-xl">
+                    <SelectItem value="all" className="text-xs font-semibold">All Status</SelectItem>
+                    <SelectItem value="allocated" className="text-xs font-semibold">Selected</SelectItem>
+                    <SelectItem value="interview_completed" className="text-xs font-semibold">Interview Done</SelectItem>
+                    <SelectItem value="waitlisted" className="text-xs font-semibold">Waitlisted</SelectItem>
+                    <SelectItem value="rejected" className="text-xs font-semibold">Not Selected</SelectItem>
+                    <SelectItem value="pending" className="text-xs font-semibold">Under Review</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {/* Step 6: Candidate Search */}
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                6. Search Candidate
               </Label>
               <div className="relative">
                 <Search className="absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
@@ -432,10 +575,10 @@ export default function RankingsPage() {
                   <th className="px-4 py-3.5 text-left w-20">Rank</th>
                   <th className="px-4 py-3.5 text-left">Candidate Dossier</th>
                   <th className="px-3 py-3.5 text-left">Specialization</th>
-                  <th className="px-3 py-3.5 text-center w-24">MCQ (/50)</th>
+                  <th className="px-3 py-3.5 text-center w-24">MCQ (/40)</th>
                   <th className="px-3 py-3.5 text-center w-28">Mind Matter (/10)</th>
                   <th className="px-3 py-3.5 text-center w-28">Doctor Viva (/50)</th>
-                  <th className="px-3 py-3.5 text-center w-28">Total (/110)</th>
+                  <th className="px-3 py-3.5 text-center w-28">Total (/100)</th>
                   <th className="px-3 py-3.5 text-left">Status & Unit</th>
                   <th className="px-4 py-3.5 text-right w-48">Actions</th>
                 </tr>
@@ -599,7 +742,12 @@ export default function RankingsPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => window.open(`/api/candidates/${r.candidateId}/call-letter-pdf?token=${token}`, "_blank")}
+                            onClick={() => downloadExportFile(
+                              "pdf",
+                              `/api/candidates/${r.candidateId}/call-letter-pdf?download=1`,
+                              `Interview_Call_Letter_${r.candidateCode}.pdf`,
+                              "Call Letter Downloaded"
+                            )}
                             className="h-7 text-[10px] font-bold uppercase gap-1 text-blue-700 border-blue-200 bg-blue-50/50 hover:bg-blue-100 rounded-lg"
                             title="Download Interview Call Letter PDF"
                           >
@@ -609,7 +757,12 @@ export default function RankingsPage() {
                             <Button
                               variant="outline"
                               size="sm"
-                              onClick={() => window.open(`/api/candidates/${r.candidateId}/offer-letter-pdf?token=${token}`, "_blank")}
+                              onClick={() => downloadExportFile(
+                                "pdf",
+                                `/api/candidates/${r.candidateId}/offer-letter-pdf?download=1`,
+                                `Fellowship_Offer_Letter_${r.candidateCode}.pdf`,
+                                "Offer Letter Downloaded"
+                              )}
                               className="h-7 text-[10px] font-bold uppercase gap-1 text-purple-700 border-purple-200 bg-purple-50/50 hover:bg-purple-100 rounded-lg"
                               title="Download Fellowship Offer Letter PDF"
                             >

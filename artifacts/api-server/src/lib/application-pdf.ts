@@ -84,6 +84,7 @@ const STANDARD_FIELD_KEYS = new Set([
   "paidAmount", "paid_amount", "paymentId", "payment_id", "paymentMode", "payment_mode",
   "candidateCode", "candidate_code", "status", "saveAsDraft", "save_as_draft",
   "customAnswers", "custom_answers", "formData", "form_data", "agree", "submit", "csrfToken",
+  "intro_text", "introText", "prev_appeared", "prevAppeared", "rules", "instructions",
 ]);
 
 function cleanDisplayValue(val: unknown): string {
@@ -885,13 +886,46 @@ export async function appendApplicationToPdfDoc(
   // ── SECTION 7: Additional Form Disclosures (Dynamic / Custom Fields) ──
   const extraItems: KvItem[] = [];
   const seenExtraKeys = new Set<string>();
+  const nonInputFieldIds = new Set<string>();
+  if (Array.isArray(form?.sectionsConfig)) {
+    for (const sec of form.sectionsConfig) {
+      if (Array.isArray(sec?.fields)) {
+        for (const f of sec.fields) {
+          if (f?.id && (f.type === "info" || f.type === "heading" || f.type === "static_text")) {
+            nonInputFieldIds.add(String(f.id));
+          }
+        }
+      }
+    }
+  }
 
   const collectExtraFromObj = (obj: any) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     for (const [key, rawVal] of Object.entries(obj)) {
-      if (STANDARD_FIELD_KEYS.has(key) || seenExtraKeys.has(key) || key.startsWith("unit_")) continue;
-      const valStr = cleanDisplayValue(rawVal);
-      if (!valStr || valStr.startsWith("{") && valStr.length > 500) continue;
+      if (
+        STANDARD_FIELD_KEYS.has(key) ||
+        nonInputFieldIds.has(key) ||
+        seenExtraKeys.has(key) ||
+        key.startsWith("unit_") ||
+        /intro|instruction|rule|schedule/i.test(key)
+      ) {
+        continue;
+      }
+      const rawStr = cleanDisplayValue(rawVal);
+      if (!rawStr || (rawStr.startsWith("{") && rawStr.length > 500)) continue;
+      // Skip instructional HTML blocks such as entrance & induction rules
+      if (
+        /<\/?(b|br|p|div|ul|ol|li|strong)\b/i.test(rawStr) &&
+        /entrance|induction|mandatory document|sub-specialties|eligibility/i.test(rawStr)
+      ) {
+        continue;
+      }
+      const valStr = rawStr
+        .replace(/<br\s*\/?>/gi, ", ")
+        .replace(/<[^>]+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!valStr) continue;
       seenExtraKeys.add(key);
       const label = labelMap.get(key) || prettifyKey(key);
       extraItems.push({ label, value: valStr, fullWidth: valStr.length > 65 });
@@ -925,7 +959,7 @@ export async function appendApplicationToPdfDoc(
     const mcqNum = mcqScore != null && !isNaN(Number(mcqScore)) ? Number(mcqScore) : null;
     const psychNum = psychScore != null && !isNaN(Number(psychScore)) ? Number(psychScore) : null;
     const specNum = specScore != null && !isNaN(Number(specScore)) ? Number(specScore) : null;
-    const computed110 =
+    const computed100 =
       scores?.total110 != null
         ? Number(scores.total110)
         : (mcqNum ?? 0) + (psychNum ?? 0) + (specNum ?? 0);
@@ -933,10 +967,10 @@ export async function appendApplicationToPdfDoc(
     ensureSpace(38);
     const boxW = (CONTENT_WIDTH - 18) / 4; // 130.5 each
     const scoreBoxes = [
-      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / 50` : "— / 50", bg: COLORS.bgLight, fg: COLORS.slate900 },
+      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / 40` : "— / 40", bg: COLORS.bgLight, fg: COLORS.slate900 },
       { label: "MIND MATTERS", val: psychNum !== null ? `${psychNum.toFixed(1).replace(/\.0$/, "")} / 10` : "— / 10", bg: COLORS.bgLight, fg: COLORS.slate900 },
       { label: "SPECIALITY VIVA", val: specNum !== null ? `${specNum.toFixed(1).replace(/\.0$/, "")} / 50` : "— / 50", bg: COLORS.bgLight, fg: COLORS.slate900 },
-      { label: "AGGREGATE SCORE", val: `${computed110.toFixed(1).replace(/\.0$/, "")} / 110`, bg: COLORS.amberLight, fg: COLORS.amber },
+      { label: "AGGREGATE SCORE", val: `${computed100.toFixed(1).replace(/\.0$/, "")} / 100`, bg: COLORS.amberLight, fg: COLORS.amber },
     ];
     scoreBoxes.forEach((sb, idx) => {
       const bx = PAGE_LEFT + idx * (boxW + 6);

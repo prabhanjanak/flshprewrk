@@ -4,7 +4,7 @@ import logoUrl from "../assets/seh_sav_logo_1777703794142.jpg";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useProgram } from "../contexts/ProgramContext";
-import { cn } from "../lib/utils";
+import { cn, SMTP_ADMIN_EMAILS } from "../lib/utils";
 import {
   LayoutDashboard,
   Users,
@@ -39,6 +39,7 @@ interface NavItem {
   href: string;
   icon: React.ElementType;
   roles: string[];
+  allowedEmails?: readonly string[];
 }
 
 const navItems: NavItem[] = [
@@ -46,10 +47,13 @@ const navItems: NavItem[] = [
   { label: "Applications & Admissions", href: "/application-forms", icon: FormInput,       roles: ["super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"] },
   { label: "Letters",                   href: "/letters",           icon: Award,           roles: ["super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"] },
   { label: "Interview Evaluation",      href: "/interviews",        icon: Stethoscope,     roles: ["super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator", "doctor"] },
+  { label: "MCQ Marks Entry",           href: "/mcq-marks",         icon: Sparkles,        roles: ["super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"] },
+  { label: "Marks",                     href: "/marks",             icon: ClipboardList,   roles: ["super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"] },
   { label: "Doctor View",               href: "/doctor",            icon: Monitor,         roles: ["super_admin"] },
   { label: "Merit Rankings",            href: "/rankings",          icon: Trophy,          roles: ["super_admin", "program_admin", "central_exam_coordinator"] },
   { label: "Reports & Analytics",       href: "/reports",           icon: BarChart3,       roles: ["super_admin", "program_admin", "central_exam_coordinator"] },
   { label: "Application Settings",      href: "/payments",          icon: CreditCard,      roles: ["super_admin", "program_admin", "central_exam_coordinator"] },
+  { label: "SMTP Settings",             href: "/email-settings",    icon: Mail,            roles: ["super_admin"], allowedEmails: SMTP_ADMIN_EMAILS },
   { label: "User Management",           href: "/users",             icon: Users,           roles: ["super_admin"] },
   { label: "My Results",                href: "/results",           icon: FileText,        roles: ["student"] },
 ];
@@ -75,7 +79,12 @@ function SidebarContent({ onNavigate, collapsed }: { onNavigate?: () => void; co
 
   if (!user) return null;
 
-  const filtered = navItems.filter((item) => item.roles.includes(user.role));
+  const userEmail = (user.email ?? "").trim().toLowerCase();
+  const filtered = navItems.filter(
+    (item) =>
+      item.roles.includes(user.role) &&
+      (!item.allowedEmails || item.allowedEmails.includes(userEmail))
+  );
 
   return (
     <div className="flex flex-col h-full bg-[#0a1b33]">

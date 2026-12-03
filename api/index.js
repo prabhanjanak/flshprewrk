@@ -54160,6 +54160,7 @@ var init_units = __esm({
       name: text("name").notNull(),
       city: text("city"),
       location: text("location"),
+      cmoName: text("cmo_name"),
       isMock: boolean("is_mock").notNull().default(false),
       createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
     });
@@ -54300,9 +54301,9 @@ var init_exams = __esm({
       timing: text("timing").notNull(),
       venue: text("venue").notNull().default("SEH, Bangalore"),
       programId: integer("program_id").notNull(),
-      mcqTotalMarks: real("mcq_total_marks").notNull().default(50),
-      psychometricTotalMarks: real("psychometric_total_marks").notNull().default(50),
-      interviewTotalMarks: real("interview_total_marks").notNull().default(100),
+      mcqTotalMarks: real("mcq_total_marks").notNull().default(40),
+      psychometricTotalMarks: real("psychometric_total_marks").notNull().default(10),
+      interviewTotalMarks: real("interview_total_marks").notNull().default(50),
       isMock: boolean("is_mock").notNull().default(false),
       createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
     });
@@ -72055,33 +72056,39 @@ async function getTransporter() {
   try {
     const [settings] = await db.select().from(emailSettingsTable).limit(1);
     if (settings && settings.enabled && settings.host && settings.user && settings.pass) {
-      const port2 = Number(settings.port) || 587;
+      const port2 = Number(settings.port) || DEFAULT_SMTP_PORT;
       return {
         transporter: import_nodemailer.default.createTransport({
           host: settings.host,
           port: port2,
           secure: settings.useSsl || port2 === 465,
-          auth: { user: settings.user, pass: settings.pass }
+          auth: { user: settings.user, pass: settings.pass },
+          connectionTimeout: 15e3,
+          greetingTimeout: 15e3,
+          socketTimeout: 3e4
         }),
         from: settings.fromEmail || settings.user,
-        fromName: settings.fromName || "Sankara Academy of Vision"
+        fromName: settings.fromName || DEFAULT_SMTP_FROM_NAME
       };
     }
   } catch (e2) {
   }
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT) || 587;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM || user;
-  const fromName = process.env.SMTP_FROM_NAME || "Sankara Academy of Vision";
-  if (host && user && pass && user !== "your-email@gmail.com") {
+  const host = process.env.SMTP_HOST && process.env.SMTP_HOST !== "smtp.gmail.com" ? process.env.SMTP_HOST : DEFAULT_SMTP_HOST;
+  const port = Number(process.env.SMTP_PORT) || DEFAULT_SMTP_PORT;
+  const user = process.env.SMTP_USER && process.env.SMTP_USER !== "your-email@gmail.com" ? process.env.SMTP_USER : DEFAULT_SMTP_USER;
+  const pass = process.env.SMTP_PASS && process.env.SMTP_PASS !== "your-app-password" && process.env.SMTP_PASS !== "your_app_password_here" ? process.env.SMTP_PASS : DEFAULT_SMTP_PASS;
+  const from = process.env.SMTP_FROM && !process.env.SMTP_FROM.includes("your-email@") ? process.env.SMTP_FROM : DEFAULT_SMTP_FROM;
+  const fromName = process.env.SMTP_FROM_NAME || DEFAULT_SMTP_FROM_NAME;
+  if (host && user && pass) {
     return {
       transporter: import_nodemailer.default.createTransport({
         host,
         port,
-        secure: port === 465,
-        auth: { user, pass }
+        secure: port === 465 || process.env.SMTP_SSL === "true",
+        auth: { user, pass },
+        connectionTimeout: 15e3,
+        greetingTimeout: 15e3,
+        socketTimeout: 3e4
       }),
       from,
       fromName
@@ -72089,7 +72096,7 @@ async function getTransporter() {
   }
   return null;
 }
-async function sendMailSafely(transporter, mailOptions, timeoutMs = 8e3) {
+async function sendMailSafely(transporter, mailOptions, timeoutMs = 3e4) {
   try {
     const sendPromise = transporter.sendMail(mailOptions);
     const timeoutPromise = new Promise(
@@ -72368,10 +72375,19 @@ async function sendOfferLetterWithAttachment(opts) {
       reason: "SMTP server is not configured. Email was skipped, but Offer Letter PDF was generated successfully."
     };
   }
+  const cleanRecipientName = opts.toName.replace(/^(?:\s*(?:dr\.?|doctor)\s*)+/gi, "").trim() || opts.toName;
+  const cleanUnitDisplay = opts.unitName ? `Sankara Eye Hospital \u2013 ${opts.unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim()}` : "";
+  const detailRows = [
+    opts.specialization ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Allocated Subspecialty</td><td style="padding:6px 10px;color:#0b4a8f;font-weight:bold;border-bottom:1px solid #e2e8f0;">${opts.specialization}</td></tr>` : "",
+    cleanUnitDisplay ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Assigned Unit</td><td style="padding:6px 10px;color:#0f172a;font-weight:bold;border-bottom:1px solid #e2e8f0;">${cleanUnitDisplay}</td></tr>` : "",
+    opts.cmoName ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Reporting Authority</td><td style="padding:6px 10px;color:#0f172a;border-bottom:1px solid #e2e8f0;">${opts.cmoName}</td></tr>` : "",
+    opts.stipendFormatted ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;border-bottom:1px solid #e2e8f0;">Monthly Stipend</td><td style="padding:6px 10px;color:#0f172a;font-weight:bold;border-bottom:1px solid #e2e8f0;">${opts.stipendFormatted}/- per month</td></tr>` : "",
+    opts.durationMonths || opts.effectiveDate ? `<tr><td style="padding:6px 10px;color:#475569;font-weight:bold;">Tenure &amp; Joining</td><td style="padding:6px 10px;color:#0f172a;">${opts.durationMonths ? `${opts.durationMonths} Months` : ""}${opts.durationMonths && opts.effectiveDate ? " \xB7 " : ""}${opts.effectiveDate ? `Effective ${opts.effectiveDate}` : ""}</td></tr>` : ""
+  ].filter(Boolean).join("");
   const success2 = await sendMailSafely(cfg.transporter, {
     from: `"${cfg.fromName}" <${cfg.from}>`,
     to: opts.toEmail,
-    subject: `Admission Offer \u2014 Fellowship in ${opts.specialization || "Ophthalmology"}`,
+    subject: `Fellowship Offer Letter \u2014 ${opts.specialization || "Ophthalmology"}${cleanUnitDisplay ? ` (${cleanUnitDisplay})` : ""}`,
     attachments: [
       {
         filename: opts.fileName,
@@ -72383,19 +72399,24 @@ async function sendOfferLetterWithAttachment(opts) {
       <div style="font-family: Arial, sans-serif; max-width: 620px; margin: auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
         <div style="text-align: center; margin-bottom: 20px;">
           <h2 style="color: #0b4a8f; margin: 0 0 6px; font-size: 20px;">SANKARA ACADEMY OF VISION</h2>
-          <p style="color: #64748b; font-size: 13px; margin: 0;">Fellowship Admissions & Academic Board</p>
+          <p style="color: #64748b; font-size: 13px; margin: 0;">Fellowship Admissions &amp; Academic Board</p>
         </div>
-        <div style="background-color: #f0fdf4; border-left: 4px solid #16a34a; padding: 14px; border-radius: 6px; margin-bottom: 20px;">
-          <p style="margin: 0; color: #166534; font-size: 14px;">Dear <strong>Dr. ${opts.toName}</strong>,</p>
+        <div style="background-color: #f0fdf4; border-left: 4px solid #16a34a; padding: 14px; border-radius: 6px; margin-bottom: 18px;">
+          <p style="margin: 0; color: #166534; font-size: 14px;">Dear <strong>Dr. ${cleanRecipientName}</strong>,</p>
           <p style="margin: 8px 0 0; color: #166534; font-size: 13.5px; line-height: 1.5;">
-            Congratulations! We are pleased to extend this formal <strong>Fellowship Offer</strong> in <strong>${opts.specialization || "Ophthalmology"}</strong>${opts.unitName ? ` at Sankara Eye Hospital \u2013 ${opts.unitName}` : ""}.
+            Congratulations! We are pleased to extend this formal <strong>Fellowship Offer</strong> in <strong>${opts.specialization || "Ophthalmology"}</strong>${cleanUnitDisplay ? ` at <strong>${cleanUnitDisplay}</strong>` : ""}.
           </p>
         </div>
+        ${detailRows ? `
+          <table style="width:100%;border-collapse:collapse;font-size:12.5px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:18px;">
+            ${detailRows}
+          </table>
+        ` : ""}
         <p style="font-size: 13px; color: #334155; line-height: 1.5;">
-          Please find attached your formal Fellowship Offer Letter containing full appointment details, tenure, monthly stipend, and joining regulations.
+          Please find attached your official Fellowship Offer Letter PDF containing full appointment details, tenure, monthly stipend, reporting CMO, and joining regulations.
         </p>
         <p style="font-size: 13px; color: #475569; line-height: 1.5;">
-          Kindly review the document carefully and submit your acceptance within 3 working days by emailing <a href="mailto:radhika@sankaraeye.com">radhika@sankaraeye.com</a> or contacting <strong>Radhika (Course Coordinator) on 9666677505</strong>.
+          Kindly review the document carefully and confirm your acceptance within 3 working days by emailing <a href="mailto:radhika@sankaraeye.com">radhika@sankaraeye.com</a> or contacting <strong>Radhika (Course Coordinator) on 9666677505</strong>.
         </p>
         <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
         <p style="color: #94a3b8; font-size: 11px; margin: 0; text-align: center;">
@@ -72413,12 +72434,18 @@ async function sendOfferLetterWithAttachment(opts) {
   }
   return { sent: true };
 }
-var import_nodemailer;
+var import_nodemailer, DEFAULT_SMTP_HOST, DEFAULT_SMTP_PORT, DEFAULT_SMTP_USER, DEFAULT_SMTP_PASS, DEFAULT_SMTP_FROM, DEFAULT_SMTP_FROM_NAME;
 var init_email = __esm({
   "src/lib/email.ts"() {
     "use strict";
     import_nodemailer = __toESM(require_nodemailer(), 1);
     init_src();
+    DEFAULT_SMTP_HOST = "smtp.zoho.com";
+    DEFAULT_SMTP_PORT = 465;
+    DEFAULT_SMTP_USER = "is.support@sankaraeye.com";
+    DEFAULT_SMTP_PASS = "3fKebcsUWLWr";
+    DEFAULT_SMTP_FROM = "is.support@sankaraeye.com";
+    DEFAULT_SMTP_FROM_NAME = "Sankara Academy of Vision";
   }
 });
 
@@ -1026122,7 +1026149,8 @@ var init_utils5 = __esm({
 import path2 from "path";
 import fs4 from "fs";
 function numberToWordsIndian(num) {
-  if (num <= 0) return "Rupees Forty Thousand Only";
+  if (!Number.isFinite(num) || num <= 0) return "Rupees Zero Only";
+  const rounded = Math.round(num);
   const a = [
     "",
     "One",
@@ -1026154,7 +1026182,29 @@ function numberToWordsIndian(num) {
     if (n < 1e7) return inWords(Math.floor(n / 1e5)) + " Lakh" + (n % 1e5 ? " " + inWords(n % 1e5) : "");
     return inWords(Math.floor(n / 1e7)) + " Crore" + (n % 1e7 ? " " + inWords(n % 1e7) : "");
   }
-  return `Rupees ${inWords(num).trim()} Only`;
+  return `Rupees ${inWords(rounded).trim()} Only`;
+}
+function resolveUnitCmoName(_unitName, dbCmoName) {
+  if (dbCmoName && dbCmoName.trim()) {
+    return dbCmoName.trim();
+  }
+  return "Chief Medical Officer";
+}
+function formatReportingAuthority(rawCmo, unitName) {
+  const base = resolveUnitCmoName(unitName, rawCmo);
+  const stripped = base.trim();
+  if (/^chief medical officer$/i.test(stripped)) {
+    return "Chief Medical Officer";
+  }
+  const clean = cleanDoctorName(stripped);
+  if (!clean) return "Chief Medical Officer";
+  const hasDesignation = /(?:-|–|—|\b(cmo|chief medical officer|trustee|director|consultant|head|dean)\b)/i.test(clean);
+  return hasDesignation ? `Dr. ${clean}` : `Dr. ${clean} - Chief Medical Officer`;
+}
+function formatHospitalUnitDisplay(rawUnit) {
+  const unit = (rawUnit || "Bangalore").trim();
+  const stripped = unit.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim();
+  return `Sankara Eye Hospital \u2013 ${stripped || "Bangalore"}`;
 }
 function isRetinaSpecialty(specialization) {
   if (!specialization) return false;
@@ -1026165,39 +1026215,44 @@ function isRetinaSpecialty(specialization) {
 }
 function formatPhaseDurations(specialization, rawDuration) {
   const spec = (specialization || "").toLowerCase().trim();
+  const explicitMonths = rawDuration != null && !isNaN(Number(rawDuration)) && Number(rawDuration) > 0 ? Number(rawDuration) : null;
   if (spec.includes("cataract") || spec.includes("iol")) {
+    const m3 = explicitMonths ?? 18;
     return {
-      phase1: "18 Months (Cataract & IOL)",
+      phase1: `${m3} Months (Cataract & IOL)`,
       phase2: "Not Applicable",
-      phaseSummary: "Phase 1: 18 Months",
-      tenureText: "18 Months",
-      totalMonths: 18
+      phaseSummary: `Phase 1: ${m3} Months`,
+      tenureText: `${m3} Months`,
+      totalMonths: m3
     };
   }
   if (spec.includes("medical retina") || spec.includes("retina") && (spec.includes("mr") || spec.includes("medical"))) {
+    const m3 = explicitMonths ?? 18;
     return {
-      phase1: "18 Months (Medical Retina)",
+      phase1: `${m3} Months (Medical Retina)`,
       phase2: "Not Applicable",
-      phaseSummary: "Phase 1: 18 Months",
-      tenureText: "18 Months",
-      totalMonths: 18
+      phaseSummary: `Phase 1: ${m3} Months`,
+      tenureText: `${m3} Months`,
+      totalMonths: m3
     };
   }
   if (spec.includes("vitreo") || spec.includes("vrs") || spec.includes("retina") && !spec.includes("medical")) {
+    const m3 = explicitMonths ?? 24;
     return {
       phase1: "Not Applicable",
-      phase2: "24 Months (Vitreo Retina)",
-      phaseSummary: "Phase 2: 24 Months",
-      tenureText: "24 Months",
-      totalMonths: 24
+      phase2: `${m3} Months (Vitreo Retina)`,
+      phaseSummary: `Phase 2: ${m3} Months`,
+      tenureText: `${m3} Months`,
+      totalMonths: m3
     };
   }
+  const m2 = explicitMonths ?? 24;
   return {
     phase1: "6 Months (IOL)",
-    phase2: "18 Months (Speciality)",
-    phaseSummary: "Phase 1: 6 Months (IOL) + Phase 2: 18 Months (Speciality)",
-    tenureText: "24 Months",
-    totalMonths: 24
+    phase2: `${Math.max(0, m2 - 6)} Months (Speciality)`,
+    phaseSummary: `Phase 1: 6 Months (IOL) + Phase 2: ${Math.max(0, m2 - 6)} Months (Speciality)`,
+    tenureText: `${m2} Months`,
+    totalMonths: m2
   };
 }
 function cleanDoctorName(rawName) {
@@ -1026441,7 +1026496,7 @@ async function generateOfferLetterPdf(data) {
     try {
       const doc = new import_pdfkit.default({
         size: "A4",
-        margins: { top: 28, bottom: 20, left: 45, right: 45 },
+        margins: { top: 20, bottom: 16, left: 36, right: 36 },
         bufferPages: true,
         autoFirstPage: false
       });
@@ -1026457,130 +1026512,143 @@ async function generateOfferLetterPdf(data) {
         border: "#cbd5e1",
         bullet: "#0b4a8f"
       };
-      const left = 45;
-      const contentWidth = 505;
+      const left = 36;
+      const contentWidth = 523;
       const { sefLogo, savLogo } = getLogoPaths();
       const defaultInterviewDate = isRetinaSpecialty(data.specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday";
       const interviewDate = data.interviewDate || defaultInterviewDate;
       const phaseDetails = formatPhaseDurations(data.specialization, data.durationMonths);
       const effectiveDate = data.effectiveDate || "11.01.2027, Monday";
-      const unit = data.unitName || "Bengaluru Main Hospital";
-      let reportingDoctor = data.cmoName || "Dr. Kaushik Murali";
-      reportingDoctor = reportingDoctor.replace(/ - Chief Medical Officer$/i, "").trim();
+      const unitDisplay = formatHospitalUnitDisplay(data.unitName);
+      const reportingAuthority = formatReportingAuthority(data.cmoName, data.unitName);
+      const specialtyDisplay = (data.specialization || "Vitreo Retina").trim();
       let stipendNum = 4e4;
-      if (data.stipendAmount) {
+      if (data.stipendAmount !== void 0 && data.stipendAmount !== null && String(data.stipendAmount).trim() !== "") {
         const parsed = Number(String(data.stipendAmount).replace(/[^0-9]/g, ""));
-        if (parsed > 0) stipendNum = parsed;
+        if (parsed >= 0 && /\d/.test(String(data.stipendAmount))) stipendNum = parsed;
       }
       const stipendWords = data.stipendWords || numberToWordsIndian(stipendNum).replace(/^Rupees\s+/i, "").replace(/\s+Only$/i, "");
       const issueDate = data.issuanceDate || (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-      const cleanName = cleanDoctorName(data.candidateName);
+      const cleanName = cleanDoctorName(data.candidateName) || "Candidate";
       const durationText = `${phaseDetails.totalMonths} Months`;
       const inductionDates = data.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru";
       doc.addPage();
       if (sefLogo && fs4.existsSync(sefLogo)) {
-        doc.image(sefLogo, left, 26, { width: 95 });
+        doc.image(sefLogo, left, 18, { width: 84 });
       }
       if (savLogo && fs4.existsSync(savLogo)) {
-        doc.image(savLogo, left + contentWidth - 38, 24, { width: 38 });
+        doc.image(savLogo, left + contentWidth - 34, 16, { width: 34 });
       }
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(13).text("SANKARA ACADEMY OF VISION", left, 26, { width: contentWidth, align: "center" });
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text("Educational unit of Sankara Eye Foundation, India \xB7 Sri Kanchi Kamakoti Medical Trust", left, 42, { width: contentWidth, align: "center" });
-      doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(7.5).text("www.sankaraeye.com \xB7 radhika@sankaraeye.com", left, 54, { width: contentWidth, align: "center" });
-      doc.strokeColor(colors.navy).lineWidth(1.2).moveTo(left, 68).lineTo(left + contentWidth, 68).stroke();
-      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(9).text(`Date: ${issueDate}`, left, 76, { width: contentWidth, align: "right" });
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(10).text(`Dear Dr. ${cleanName}`, left, 76);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(12.5).text("SANKARA ACADEMY OF VISION", left, 18, { width: contentWidth, align: "center" });
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.6).text("Educational unit of Sankara Eye Foundation, India \xB7 Sri Kanchi Kamakoti Medical Trust", left, 33, { width: contentWidth, align: "center" });
+      doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(7.2).text("www.sankaraeye.com \xB7 radhika@sankaraeye.com", left, 43, { width: contentWidth, align: "center" });
+      doc.strokeColor(colors.navy).lineWidth(1.1).moveTo(left, 56).lineTo(left + contentWidth, 56).stroke();
+      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(8.2).text(`Date: ${issueDate}`, left, 62, { width: contentWidth, align: "right" });
+      if (data.candidateCode) {
+        doc.fillColor(colors.lightSlate).font("Helvetica-Bold").fontSize(7.4).text(`Ref: ${data.candidateCode}`, left, 73, { width: contentWidth, align: "right" });
+      }
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text(`Dear Dr. ${cleanName},`, left, 62, { width: 350 });
       if (data.address) {
-        doc.fillColor(colors.slate).font("Helvetica").fontSize(8.2).text(data.address.toUpperCase(), left, 90, { width: 340, lineGap: 1.5 });
+        doc.fillColor(colors.slate).font("Helvetica").fontSize(7.6).text(data.address.toUpperCase(), left, 75, { width: 350, lineGap: 1 });
       }
-      const subY = data.address ? Math.max(118, doc.y + 4) : 100;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(10).text("Sub: Fellowship Offer Letter", left, subY, { underline: true });
-      let curY = subY + 16;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(8.6).text(
-        `This refers to your interview dated for our Fellowship program on ${interviewDate}.
-
-Sankara Academy of Vision, Educational unit of Sankara Eye Foundation, India is pleased to offer you fellowship in ${data.specialization} at Sankara Eye Hospital \u2013 ${unit} for a period of ${durationText} effective ${effectiveDate}. You shall report to duty on ${effectiveDate}.`,
+      const subY = data.address ? Math.max(92, doc.y + 4) : 84;
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.2).text("Sub: Fellowship Offer Letter", left, subY, { underline: true });
+      let curY = subY + 13;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text(
+        `This refers to your interview for our Fellowship program on ${interviewDate}. Sankara Academy of Vision, Educational unit of Sankara Eye Foundation, India is pleased to offer you fellowship in ${specialtyDisplay} at ${unitDisplay} for a period of ${durationText} effective ${effectiveDate}. You shall report to duty on ${effectiveDate}.`,
         left,
         curY,
-        { width: contentWidth, lineGap: 2.2 }
+        { width: contentWidth, lineGap: 1.4 }
       );
-      curY = doc.y + 8;
+      curY = doc.y + 6;
       const tableW = contentWidth;
-      const headerH = 17;
+      const headerH = 15;
       doc.rect(left, curY, tableW, headerH).fill(colors.navy);
-      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(8.2).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 4.5);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7.6).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 4);
       curY += headerH;
       const apptRows = [
         ["Selected Doctor", `Dr. ${cleanName}`],
-        ["Allocated Subspecialty", data.specialization || "Vitreo Retina", colors.navy],
-        ["Assigned Hospital Unit", `Sankara Eye Hospital \u2013 ${unit}`],
-        ["Reporting Authority", `Dr. ${reportingDoctor} - Chief Medical Officer`],
+        ["Allocated Subspecialty", specialtyDisplay, colors.navy],
+        ["Assigned Hospital Unit", unitDisplay],
+        ["Reporting Authority", reportingAuthority],
         ["Tenure & Start Date", `${durationText} (Effective from ${effectiveDate})`],
         ["Monthly Stipend", `Rs ${stipendNum.toLocaleString("en-IN")}/- per month (${stipendWords} Only)`],
         ["Mandatory Induction", `${inductionDates}`]
       ];
-      const col1W = 155;
+      const col1W = 148;
       const col2W = tableW - col1W;
       apptRows.forEach(([label, val, customCol], idx) => {
         const rowBg = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
-        const rowH = 15;
+        const textFont = customCol ? "Helvetica-Bold" : "Helvetica";
+        const valH = doc.font(textFont).fontSize(7.4).heightOfString(val, { width: col2W - 14 });
+        const lblH = doc.font("Helvetica-Bold").fontSize(7.4).heightOfString(label, { width: col1W - 14 });
+        const rowH = Math.max(14.5, Math.ceil(Math.max(valH, lblH)) + 5);
         doc.rect(left, curY, tableW, rowH).fill(rowBg);
         doc.strokeColor(colors.border).lineWidth(0.4).rect(left, curY, tableW, rowH).stroke();
-        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(7.8).text(label, left + 8, curY + 3.5, { width: col1W - 12 });
-        doc.fillColor(customCol || colors.dark).font(customCol ? "Helvetica-Bold" : "Helvetica").fontSize(7.8).text(val, left + col1W, curY + 3.5, { width: col2W - 10 });
+        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(7.4).text(label, left + 8, curY + 3, { width: col1W - 14 });
+        doc.fillColor(customCol || colors.dark).font(textFont).fontSize(7.4).text(val, left + col1W, curY + 3, { width: col2W - 14 });
         curY += rowH;
       });
-      curY += 8;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.8).text("SECTION A: STIPEND, DEPOSIT & CORE LEAVE RULES", left, curY);
+      const pageBottom = 794;
+      const addContinuationHeader = () => {
+        doc.addPage();
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("SANKARA ACADEMY OF VISION", left, 20);
+        doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(7.6).text(
+          `Fellowship Offer Letter \u2014 Dr. ${cleanName}${data.candidateCode ? ` (${data.candidateCode})` : ""}`,
+          left,
+          20,
+          { width: contentWidth, align: "right" }
+        );
+        doc.strokeColor(colors.border).lineWidth(0.7).moveTo(left, 33).lineTo(left + contentWidth, 33).stroke();
+        curY = 42;
+      };
+      const ensureSpace = (neededHeight) => {
+        if (curY + neededHeight > pageBottom) {
+          addContinuationHeader();
+        }
+      };
+      curY += 7;
+      ensureSpace(32);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.2).text("SECTION A: STIPEND, DEPOSIT & CORE LEAVE RULES", left, curY);
       const sectionAPoints = [
         `Induction Program: Mandatory 2-day induction program scheduled at Sankara Eye Hospital, Bangalore on ${inductionDates}.`,
-        `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")} (${stipendWords} Only) per month subject to statutory deductions as applicable.`,
-        `Security Deposit: Entire first month stipend and 15 days of second & third months' stipend held interest-free only after the successful completion of the fellowship.`,
-        `Earned Leave: You would be eligible for 1-day leave of earned for each month of your tenure apart from the declared holidays.`,
+        `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")}/- (${stipendWords} Only) per month subject to statutory deductions as applicable.`,
+        `Security Deposit: Entire first month stipend and 15 days of second & third months' stipend held interest-free and released only after the successful completion of the fellowship.`,
+        `Earned Leave: You would be eligible for 1-day earned leave for each completed month of your tenure apart from the declared holidays.`,
         `Compliance: Strict adherence to the policies and code of conduct of Sankara Eye Foundation, India.`
       ];
-      curY = doc.y + 4;
+      curY = doc.y + 3;
       sectionAPoints.forEach((pt, idx) => {
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text(`${idx + 1}.`, left + 4, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text(pt, left + 18, curY, {
-          width: contentWidth - 18,
-          lineGap: 1.8
+        const ptH = doc.font("Helvetica").fontSize(7.4).heightOfString(pt, { width: contentWidth - 16, lineGap: 1.1 });
+        ensureSpace(ptH + 3);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text(`${idx + 1}.`, left + 3, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.4).text(pt, left + 16, curY, {
+          width: contentWidth - 16,
+          lineGap: 1.1
         });
-        curY = doc.y + 4;
+        curY = doc.y + 2;
       });
-      doc.strokeColor(colors.border).lineWidth(0.8).moveTo(left, 785).lineTo(left + contentWidth, 785).stroke();
-      doc.fillColor(colors.lightSlate).font("Helvetica-Oblique").fontSize(7.5).text(
-        "Page 1 of 2 \xB7 Sankara Academy of Vision \xB7 Educational unit of Sankara Eye Foundation, India",
-        left,
-        792,
-        { width: contentWidth, align: "center", lineBreak: false }
-      );
-      doc.addPage();
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(10).text("SANKARA ACADEMY OF VISION", left, 26);
-      doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(8).text(
-        `Fellowship Offer Letter \u2014 Dr. ${cleanName}`,
-        left,
-        26,
-        { width: contentWidth, align: "right" }
-      );
-      doc.strokeColor(colors.border).lineWidth(0.8).moveTo(left, 39).lineTo(left + contentWidth, 39).stroke();
-      curY = 46;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.8).text("SECTION B: HOSPITAL REGULATIONS & MANDATORY DOCUMENTS", left, curY);
+      curY += 5;
       const sectionBPoints = [
-        `Reporting CMO: Report to Dr. ${reportingDoctor} - Chief Medical Officer at Sankara Eye Hospital \u2013 ${unit}.`,
+        `Reporting CMO: Report to ${reportingAuthority} at ${unitDisplay}.`,
         `Deputation: Possible deputation to other units of Sankara hospitals during your fellowship tenure to maximize surgical volume.`,
         `SAV Uniform Policy: Mandatory wearing of institute-issued apron or scrubs while on duty across all clinical and surgical suites.`,
-        `Mandatory Documents: On the date of joining you are requested to bring 3 passport-size color photographs along with Originals and photocopies of: 1. MBBS Degree Certificate, 2. DOMS/MS/DNB Certificate, 3. State Medical Council Registration Certificate, 4. Medical Fitness Certificate, 5. PAN card, Residential Proof & Age Proof.`,
+        `Mandatory Documents: On the date of joining bring 3 passport-size color photos with Originals & photocopies of: 1. MBBS Degree Certificate, 2. DOMS/MS/DNB Certificate, 3. State Medical Council Registration, 4. Medical Fitness Certificate, 5. PAN card, Residential Proof & Age Proof.`,
         `Acceptance Validation: Validate acceptance within 3 days on receipt of this letter by sending an email to radhika@sankaraeye.com. Receiving no response will invalidate this offer granted to you.`
       ];
-      curY = doc.y + 4;
+      const firstBHeight = doc.font("Helvetica").fontSize(7.4).heightOfString(sectionBPoints[0], { width: contentWidth - 16, lineGap: 1.1 });
+      ensureSpace(firstBHeight + 18);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.2).text("SECTION B: HOSPITAL REGULATIONS & MANDATORY DOCUMENTS", left, curY);
+      curY = doc.y + 3;
       sectionBPoints.forEach((pt, idx) => {
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text(`${idx + 6}.`, left + 4, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text(pt, left + 18, curY, {
-          width: contentWidth - 18,
-          lineGap: 1.8
+        const ptH = doc.font("Helvetica").fontSize(7.4).heightOfString(pt, { width: contentWidth - 16, lineGap: 1.1 });
+        ensureSpace(ptH + 3);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text(`${idx + 6}.`, left + 3, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.4).text(pt, left + 16, curY, {
+          width: contentWidth - 16,
+          lineGap: 1.1
         });
-        curY = doc.y + 4;
+        curY = doc.y + 2;
       });
       const complianceClauses = [
         "Your joining shall be subject to the clearance of your PG result where applicable or submission of relieving order from your previous employment.",
@@ -1026588,39 +1026656,46 @@ Sankara Academy of Vision, Educational unit of Sankara Eye Foundation, India is 
         "Sankara Eye Foundation, India follows an equal opportunity policy and a policy of zero tolerance to any form of harassment. Please update yourself on the grievance redressal policy as part of your induction.",
         "Your Fellowship with Sankara Academy of Vision can be discontinued if found non-conforming to the rules of the organization or on disciplinary grounds or your action is shown to have maligned the reputation of the organization."
       ];
-      curY = doc.y + 6;
+      curY += 3;
       complianceClauses.forEach((clause) => {
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text(clause, left, curY, {
+        const cH = doc.font("Helvetica").fontSize(7.3).heightOfString(clause, { width: contentWidth, lineGap: 1.1 });
+        ensureSpace(cH + 3);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.3).text(clause, left, curY, {
           width: contentWidth,
-          lineGap: 2
+          lineGap: 1.1
         });
-        curY = doc.y + 4.5;
+        curY = doc.y + 2.5;
       });
-      curY = doc.y + 6;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.8).text(
+      curY += 4;
+      ensureSpace(64);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text(
         "Our journey together will certainly be inspiring, challenging, rewarding and satisfying.",
         left,
         curY,
         { width: contentWidth }
       );
-      curY = doc.y + 8;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(8.8).text("Wishing you the very best,", left, curY);
-      curY = doc.y + 16;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(10.5).text("Dr. Kaushik Murali", left, curY);
-      curY = doc.y + 2;
-      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(8.2).text(
+      curY = doc.y + 5;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text("Wishing you the very best,", left, curY);
+      curY = doc.y + 10;
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("Dr. Kaushik Murali", left, curY);
+      curY = doc.y + 1.5;
+      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(7.6).text(
         "President\nMedical Administration, Quality & Education\nSankara Eye Foundation, India",
         left,
         curY,
-        { lineGap: 1.5 }
+        { lineGap: 1.2 }
       );
-      doc.strokeColor(colors.border).lineWidth(0.8).moveTo(left, 785).lineTo(left + contentWidth, 785).stroke();
-      doc.fillColor(colors.lightSlate).font("Helvetica-Oblique").fontSize(7.5).text(
-        "Page 2 of 2 \xB7 Sankara Academy of Vision \xB7 Educational unit of Sankara Eye Foundation, India",
-        left,
-        792,
-        { width: contentWidth, align: "center", lineBreak: false }
-      );
+      const pageRange = doc.bufferedPageRange();
+      for (let i2 = 0; i2 < pageRange.count; i2++) {
+        doc.switchToPage(pageRange.start + i2);
+        doc.strokeColor(colors.border).lineWidth(0.7).moveTo(left, 804).lineTo(left + contentWidth, 804).stroke();
+        doc.fillColor(colors.lightSlate).font("Helvetica-Oblique").fontSize(7.2).text(
+          `Page ${i2 + 1} of ${pageRange.count} \xB7 Sankara Academy of Vision \xB7 Educational unit of Sankara Eye Foundation, India`,
+          left,
+          810,
+          { width: contentWidth, align: "center", lineBreak: false }
+        );
+      }
       doc.end();
     } catch (e2) {
       reject(e2);
@@ -1060106,7 +1060181,7 @@ async function generateAttendanceSheetPdf(options) {
       { label: "Candidate Name", w: 150, align: "left" },
       { label: "Qualification & College", w: 110, align: "left" },
       { label: "Mobile & Email", w: 118, align: "left" },
-      { label: "MCQ (/50)", w: 54, align: "center" },
+      { label: "MCQ (/40)", w: 54, align: "center" },
       { label: "Mind Matter", w: 54, align: "center" },
       { label: "Candidate Signature", w: 112, align: "center" },
       { label: "Remarks / Panel", w: 71.8, align: "left" }
@@ -1060237,7 +1060312,7 @@ async function generateAttendanceSheetPdf(options) {
         doc.text(row.email || "\u2014", cx + 4, curY + 17, { width: cols[4].w - 8, ellipsis: true });
         cx += cols[4].w;
         doc.font("Helvetica-Bold").fontSize(8).fillColor("#1E293B");
-        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/50` : "[  ] P";
+        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/40` : "[  ] P";
         doc.text(mcqText, cx + 2, curY + 11, { width: cols[5].w - 4, align: "center" });
         cx += cols[5].w;
         const mmText = row.psychometricScore != null ? `${Number(row.psychometricScore).toFixed(1)}/10` : "[  ] P";
@@ -1060280,7 +1060355,7 @@ function generateAttendanceSheetExcel(options) {
         "Email": r2.email,
         "PG Qualification": r2.qualification || "\u2014",
         "Medical College": r2.college || "\u2014",
-        "MCQ Marks (/50)": r2.mcqScore != null ? Number(r2.mcqScore.toFixed(1)) : "Pending",
+        "MCQ Marks (/40)": r2.mcqScore != null ? Number(r2.mcqScore.toFixed(1)) : "Pending",
         "Mind Matter (/10)": r2.psychometricScore != null ? Number(r2.psychometricScore.toFixed(1)) : "Pending",
         "Doctor Viva (/50)": r2.vivaScore != null ? Number(r2.vivaScore.toFixed(1)) : "Pending",
         "Attendance Status": "",
@@ -1060363,10 +1060438,10 @@ async function generateRankSheetPdf(options) {
       { label: "Code", w: 78, align: "left" },
       { label: "Candidate Name", w: 165, align: "left" },
       { label: "PG Qualification", w: 125, align: "left" },
-      { label: "MCQ (/50)", w: 62, align: "center" },
+      { label: "MCQ (/40)", w: 62, align: "center" },
       { label: "Mind Matter (/10)", w: 72, align: "center" },
       { label: "Doctor Viva (/50)", w: 72, align: "center" },
-      { label: "Total (/110)", w: 68, align: "center" },
+      { label: "Total (/100)", w: 68, align: "center" },
       { label: "Status / Unit", w: 101.8, align: "left" }
     ];
     const drawTableHeader = (y) => {
@@ -1060384,7 +1060459,7 @@ async function generateRankSheetPdf(options) {
       const fy = doc.page.height - 46;
       doc.moveTo(left, fy).lineTo(left + pageWidth, fy).strokeColor("#CBD5E1").lineWidth(0.6).stroke();
       doc.font("Helvetica").fontSize(8).fillColor("#334155").text(
-        "Total Formula: MCQ (Max 50) + Mind Matter (Max 10) + Doctor Interview Viva (Max 50) = 110 Marks        |        Controller of Examinations: ______________________",
+        "Total Formula: MCQ (Max 40, no negative marking) + Mind Matter (Max 10) + Doctor Interview Viva (Max 50) = 100 Marks        |        Controller of Examinations: ______________________",
         left,
         fy + 10,
         { width: pageWidth }
@@ -1060410,7 +1060485,7 @@ async function generateRankSheetPdf(options) {
         "OFFICIAL FELLOWSHIP MERIT RANK SHEET",
         `${options.programName}${options.academicSession ? ` (${options.academicSession})` : ""}`,
         `SPECIALITY MERIT LIST: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
-        `Total Candidates: ${group.rows.length}   |   Max Marks: 110`,
+        `Total Candidates: ${group.rows.length}   |   Max Marks: 100`,
         "#1E40AF"
       );
       curY = drawTableHeader(curY);
@@ -1078828,12 +1078903,31 @@ async function appendApplicationToPdfDoc(doc, input) {
   currY += 4;
   const extraItems = [];
   const seenExtraKeys = /* @__PURE__ */ new Set();
+  const nonInputFieldIds = /* @__PURE__ */ new Set();
+  if (Array.isArray(form?.sectionsConfig)) {
+    for (const sec of form.sectionsConfig) {
+      if (Array.isArray(sec?.fields)) {
+        for (const f3 of sec.fields) {
+          if (f3?.id && (f3.type === "info" || f3.type === "heading" || f3.type === "static_text")) {
+            nonInputFieldIds.add(String(f3.id));
+          }
+        }
+      }
+    }
+  }
   const collectExtraFromObj = (obj) => {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
     for (const [key, rawVal] of Object.entries(obj)) {
-      if (STANDARD_FIELD_KEYS.has(key) || seenExtraKeys.has(key) || key.startsWith("unit_")) continue;
-      const valStr = cleanDisplayValue(rawVal);
-      if (!valStr || valStr.startsWith("{") && valStr.length > 500) continue;
+      if (STANDARD_FIELD_KEYS.has(key) || nonInputFieldIds.has(key) || seenExtraKeys.has(key) || key.startsWith("unit_") || /intro|instruction|rule|schedule/i.test(key)) {
+        continue;
+      }
+      const rawStr = cleanDisplayValue(rawVal);
+      if (!rawStr || rawStr.startsWith("{") && rawStr.length > 500) continue;
+      if (/<\/?(b|br|p|div|ul|ol|li|strong)\b/i.test(rawStr) && /entrance|induction|mandatory document|sub-specialties|eligibility/i.test(rawStr)) {
+        continue;
+      }
+      const valStr = rawStr.replace(/<br\s*\/?>/gi, ", ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      if (!valStr) continue;
       seenExtraKeys.add(key);
       const label = labelMap.get(key) || prettifyKey(key);
       extraItems.push({ label, value: valStr, fullWidth: valStr.length > 65 });
@@ -1078857,14 +1078951,14 @@ async function appendApplicationToPdfDoc(doc, input) {
     const mcqNum = mcqScore != null && !isNaN(Number(mcqScore)) ? Number(mcqScore) : null;
     const psychNum = psychScore != null && !isNaN(Number(psychScore)) ? Number(psychScore) : null;
     const specNum = specScore != null && !isNaN(Number(specScore)) ? Number(specScore) : null;
-    const computed110 = scores?.total110 != null ? Number(scores.total110) : (mcqNum ?? 0) + (psychNum ?? 0) + (specNum ?? 0);
+    const computed100 = scores?.total110 != null ? Number(scores.total110) : (mcqNum ?? 0) + (psychNum ?? 0) + (specNum ?? 0);
     ensureSpace(38);
     const boxW = (CONTENT_WIDTH - 18) / 4;
     const scoreBoxes = [
-      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / 50` : "\u2014 / 50", bg: COLORS.bgLight, fg: COLORS.slate900 },
+      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / 40` : "\u2014 / 40", bg: COLORS.bgLight, fg: COLORS.slate900 },
       { label: "MIND MATTERS", val: psychNum !== null ? `${psychNum.toFixed(1).replace(/\.0$/, "")} / 10` : "\u2014 / 10", bg: COLORS.bgLight, fg: COLORS.slate900 },
       { label: "SPECIALITY VIVA", val: specNum !== null ? `${specNum.toFixed(1).replace(/\.0$/, "")} / 50` : "\u2014 / 50", bg: COLORS.bgLight, fg: COLORS.slate900 },
-      { label: "AGGREGATE SCORE", val: `${computed110.toFixed(1).replace(/\.0$/, "")} / 110`, bg: COLORS.amberLight, fg: COLORS.amber }
+      { label: "AGGREGATE SCORE", val: `${computed100.toFixed(1).replace(/\.0$/, "")} / 100`, bg: COLORS.amberLight, fg: COLORS.amber }
     ];
     scoreBoxes.forEach((sb, idx) => {
       const bx = PAGE_LEFT + idx * (boxW + 6);
@@ -1079091,7 +1079185,13 @@ var init_application_pdf = __esm({
       "form_data",
       "agree",
       "submit",
-      "csrfToken"
+      "csrfToken",
+      "intro_text",
+      "introText",
+      "prev_appeared",
+      "prevAppeared",
+      "rules",
+      "instructions"
     ]);
   }
 });
@@ -1081615,7 +1081715,7 @@ var require_lib7 = __commonJS({
     }
     var INTERNALS$1 = /* @__PURE__ */ Symbol("Response internals");
     var STATUS_CODES = http3.STATUS_CODES;
-    var Response4 = class _Response {
+    var Response5 = class _Response {
       constructor() {
         let body = arguments.length > 0 && arguments[0] !== void 0 ? arguments[0] : null;
         let opts = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : {};
@@ -1081673,8 +1081773,8 @@ var require_lib7 = __commonJS({
         });
       }
     };
-    Body2.mixIn(Response4.prototype);
-    Object.defineProperties(Response4.prototype, {
+    Body2.mixIn(Response5.prototype);
+    Object.defineProperties(Response5.prototype, {
       url: { enumerable: true },
       status: { enumerable: true },
       ok: { enumerable: true },
@@ -1081683,7 +1081783,7 @@ var require_lib7 = __commonJS({
       headers: { enumerable: true },
       clone: { enumerable: true }
     });
-    Object.defineProperty(Response4.prototype, Symbol.toStringTag, {
+    Object.defineProperty(Response5.prototype, Symbol.toStringTag, {
       value: "Response",
       writable: false,
       enumerable: false,
@@ -1081707,7 +1081807,7 @@ var require_lib7 = __commonJS({
       const proto = signal && typeof signal === "object" && Object.getPrototypeOf(signal);
       return !!(proto && proto.constructor.name === "AbortSignal");
     }
-    var Request3 = class _Request {
+    var Request4 = class _Request {
       constructor(input) {
         let init = arguments.length > 1 && arguments[1] !== void 0 ? arguments[1] : {};
         let parsedURL;
@@ -1081779,14 +1081879,14 @@ var require_lib7 = __commonJS({
         return new _Request(this);
       }
     };
-    Body2.mixIn(Request3.prototype);
-    Object.defineProperty(Request3.prototype, Symbol.toStringTag, {
+    Body2.mixIn(Request4.prototype);
+    Object.defineProperty(Request4.prototype, Symbol.toStringTag, {
       value: "Request",
       writable: false,
       enumerable: false,
       configurable: true
     });
-    Object.defineProperties(Request3.prototype, {
+    Object.defineProperties(Request4.prototype, {
       method: { enumerable: true },
       url: { enumerable: true },
       headers: { enumerable: true },
@@ -1081865,7 +1081965,7 @@ var require_lib7 = __commonJS({
       }
       Body2.Promise = fetch3.Promise;
       return new fetch3.Promise(function(resolve4, reject) {
-        const request = new Request3(url3, opts);
+        const request = new Request4(url3, opts);
         const options = getNodeRequestOptions2(request);
         const send = (options.protocol === "https:" ? https2 : http3).request;
         const signal = request.signal;
@@ -1081997,7 +1082097,7 @@ var require_lib7 = __commonJS({
                   requestOpts.body = void 0;
                   requestOpts.headers.delete("content-length");
                 }
-                resolve4(fetch3(new Request3(locationURL, requestOpts)));
+                resolve4(fetch3(new Request4(locationURL, requestOpts)));
                 finalize();
                 return;
             }
@@ -1082017,7 +1082117,7 @@ var require_lib7 = __commonJS({
           };
           const codings = headers.get("Content-Encoding");
           if (!request.compress || request.method === "HEAD" || codings === null || res.statusCode === 204 || res.statusCode === 304) {
-            response = new Response4(body, response_options);
+            response = new Response5(body, response_options);
             resolve4(response);
             return;
           }
@@ -1082027,7 +1082127,7 @@ var require_lib7 = __commonJS({
           };
           if (codings == "gzip" || codings == "x-gzip") {
             body = body.pipe(zlib4.createGunzip(zlibOptions));
-            response = new Response4(body, response_options);
+            response = new Response5(body, response_options);
             resolve4(response);
             return;
           }
@@ -1082039,12 +1082139,12 @@ var require_lib7 = __commonJS({
               } else {
                 body = body.pipe(zlib4.createInflateRaw());
               }
-              response = new Response4(body, response_options);
+              response = new Response5(body, response_options);
               resolve4(response);
             });
             raw.on("end", function() {
               if (!response) {
-                response = new Response4(body, response_options);
+                response = new Response5(body, response_options);
                 resolve4(response);
               }
             });
@@ -1082052,11 +1082152,11 @@ var require_lib7 = __commonJS({
           }
           if (codings == "br" && typeof zlib4.createBrotliDecompress === "function") {
             body = body.pipe(zlib4.createBrotliDecompress());
-            response = new Response4(body, response_options);
+            response = new Response5(body, response_options);
             resolve4(response);
             return;
           }
-          response = new Response4(body, response_options);
+          response = new Response5(body, response_options);
           resolve4(response);
         });
         writeToStream2(req, request);
@@ -1082097,8 +1082197,8 @@ var require_lib7 = __commonJS({
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.default = exports;
     exports.Headers = Headers3;
-    exports.Request = Request3;
-    exports.Response = Response4;
+    exports.Request = Request4;
+    exports.Response = Response5;
     exports.FetchError = FetchError2;
     exports.AbortError = AbortError2;
   }
@@ -1106287,6 +1106387,13 @@ var init_objectStorage = __esm({
 import fs10 from "fs/promises";
 import path7 from "path";
 import os3 from "os";
+function createZipArchive(options) {
+  const pkg = archiver_exports;
+  if (typeof pkg.ZipArchive === "function") return new pkg.ZipArchive(options);
+  if (typeof pkg.default === "function") return pkg.default("zip", options);
+  if (typeof pkg === "function") return pkg("zip", options);
+  throw new Error("ZipArchive constructor unavailable");
+}
 function generateToken() {
   return Math.random().toString(36).substring(2, 10).toUpperCase();
 }
@@ -1106420,7 +1106527,7 @@ async function saveBase64FileIfPresent(dataUrl, candidateName, fieldName) {
     return dataUrl;
   }
 }
-var import_express7, XLSX2, import_googleapis2, import_pdfkit4, archiver, router7, application_forms_default;
+var import_express7, XLSX2, import_googleapis2, import_pdfkit4, router7, application_forms_default;
 var init_application_forms2 = __esm({
   "src/routes/application-forms.ts"() {
     "use strict";
@@ -1106437,7 +1106544,6 @@ var init_application_forms2 = __esm({
     init_archiver();
     init_utils5();
     init_application_pdf();
-    archiver = archiver_exports?.default || archiver_exports;
     router7 = (0, import_express7.Router)();
     router7.get(
       "/application-forms/submissions/:id/pdf",
@@ -1106477,34 +1106583,59 @@ var init_application_forms2 = __esm({
           const [form] = await db.select().from(applicationFormsTable).where(eq(applicationFormsTable.id, formId));
           if (!form) return res.status(404).json({ error: "Application form not found" });
           const [program] = await db.select().from(programsTable).where(eq(programsTable.id, form.programId));
-          const subs = await db.select().from(applicationSubmissionsTable).where(and(eq(applicationSubmissionsTable.formId, formId), ne(applicationSubmissionsTable.saveAsDraft, true))).orderBy(desc(applicationSubmissionsTable.submittedAt));
+          const subs = await db.select().from(applicationSubmissionsTable).where(
+            and(
+              eq(applicationSubmissionsTable.formId, formId),
+              or(eq(applicationSubmissionsTable.saveAsDraft, false), isNull(applicationSubmissionsTable.saveAsDraft))
+            )
+          ).orderBy(desc(applicationSubmissionsTable.submittedAt));
           if (subs.length === 0) {
             return res.status(400).json({ error: "No finalized submissions found to export" });
           }
           const emails = subs.map((s2) => s2.email).filter(Boolean);
           const candidates = emails.length > 0 ? await db.select().from(candidatesTable).where(inArray(candidatesTable.email, emails)) : [];
           const candidateByEmail = new Map(candidates.map((c) => [c.email.toLowerCase(), c]));
-          const archive = archiver("zip", { zlib: { level: 6 } });
+          const archive = createZipArchive({ zlib: { level: 6 } });
+          archive.on("warning", (warn) => console.warn("[export-applications-zip] archiver warning:", warn));
+          archive.on("error", (err) => {
+            console.error("[export-applications-zip] archiver error:", err);
+            if (!res.headersSent) {
+              res.status(500).json({ error: err?.message || "Archive stream error" });
+            } else {
+              res.end();
+            }
+          });
           const safeTitle = form.title.replace(/[^a-zA-Z0-9_-]/g, "_");
           const zipFileName = `Applications_${safeTitle}_${Date.now()}.zip`;
           res.setHeader("Content-Type", "application/zip");
           res.setHeader("Content-Disposition", `attachment; filename="${zipFileName}"`);
+          const finishedPromise = new Promise((resolve4, reject) => {
+            res.on("close", resolve4);
+            res.on("finish", resolve4);
+            res.on("error", reject);
+          });
           archive.pipe(res);
+          const usedPaths = /* @__PURE__ */ new Set();
           for (const sub of subs) {
             try {
               const candidate = sub.email ? candidateByEmail.get(sub.email.toLowerCase()) : null;
               const pdfBuffer = await generateSubmissionPdfBuffer(sub, form, program, candidate);
               const rawFullName = sub.fullName || candidate?.fullName || "Candidate";
-              const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+              const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || `Candidate_${sub.id}`;
               const rawMobile = sub.phone || candidate?.phone || "NoMobile";
-              const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "");
+              const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "") || String(sub.id);
               const specs = parseSpecializationString(sub.specialization);
               const targetSpecs = specs.length > 0 ? specs : ["General_Fellowship"];
               for (const spec of targetSpecs) {
                 const cleanSpec = spec.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
                 const folderName = cleanSpec || "General";
-                const fileName = `${cleanFullName}_${cleanSpec}_${cleanMobile}.pdf`;
-                const entryPath = `${folderName}/${fileName}`;
+                let fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}.pdf`;
+                let entryPath = `${folderName}/${fileName}`;
+                if (usedPaths.has(entryPath)) {
+                  fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}_${sub.id}.pdf`;
+                  entryPath = `${folderName}/${fileName}`;
+                }
+                usedPaths.add(entryPath);
                 archive.append(pdfBuffer, { name: entryPath });
               }
             } catch (subErr) {
@@ -1106512,6 +1106643,7 @@ var init_application_forms2 = __esm({
             }
           }
           await archive.finalize();
+          await finishedPromise;
         } catch (err) {
           console.error("[export-applications-zip] error:", err);
           if (!res.headersSent) res.status(500).json({ error: err.message || "Failed to generate applications ZIP" });
@@ -1106909,25 +1107041,34 @@ var init_application_forms2 = __esm({
           const candidateCode = cand?.candidateCode || sub.candidateCode || `APP-${String(sub.id).padStart(4, "0")}`;
           const units = await db.select().from(unitsTable);
           let unitName = req.query.unitName || "";
-          if (!unitName && cand?.unitId) {
-            const u = units.find((x2) => x2.id === cand.unitId);
-            if (u) unitName = u.name;
+          let matchedUnit = cand?.unitId ? units.find((x2) => x2.id === cand.unitId) : void 0;
+          if (unitName) {
+            const cleanU = unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim().toLowerCase();
+            matchedUnit = units.find((x2) => x2.name.toLowerCase() === cleanU || x2.name.toLowerCase().includes(cleanU)) || matchedUnit;
+          } else if (matchedUnit) {
+            unitName = matchedUnit.name;
           }
           if (!unitName && sub.centerPreference) {
             unitName = String(sub.centerPreference).replace(/[{}"[\]]/g, "").trim().split(",")[0] || "Bangalore";
+            const cleanU = unitName.toLowerCase();
+            matchedUnit = units.find((x2) => x2.name.toLowerCase() === cleanU || x2.name.toLowerCase().includes(cleanU)) || matchedUnit;
           }
           if (!unitName) unitName = "Bangalore";
           const specs = parseSpecializationString(sub.specialization);
           const specialization = req.query.specialization || (specs[0] || "Cataract & IOL");
           const duration3 = req.query.duration ? Number(req.query.duration) : isRetinaSpecialty(specialization) ? 24 : 18;
-          const effectiveDate = req.query.effectiveDate || "6th January 2027";
-          const interviewDate = req.query.interviewDate || (isRetinaSpecialty(specialization) ? "7th December 2026" : "8th December 2026");
+          const effectiveDate = req.query.effectiveDate || "11.01.2027, Monday";
+          const interviewDate = req.query.interviewDate || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
+          const resolvedCmo = formatReportingAuthority(
+            resolveUnitCmoName(unitName, req.query.cmoName || matchedUnit?.cmoName),
+            unitName
+          );
           const pdfBuffer = await generateOfferLetterPdf({
             candidateName: sub.fullName,
             candidateCode,
             specialization,
             unitName,
-            cmoName: req.query.cmoName,
+            cmoName: resolvedCmo,
             address: sub.permanentAddress || sub.mailingAddress || cand?.address,
             durationMonths: duration3,
             effectiveDate,
@@ -1106935,8 +1107076,9 @@ var init_application_forms2 = __esm({
             stipendAmount: req.query.stipend || "Rs 40,000"
           });
           const filename = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
+          const disposition = req.query.download === "1" ? "attachment" : "inline";
           res.setHeader("Content-Type", "application/pdf");
-          res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+          res.setHeader("Content-Disposition", `${disposition}; filename="${filename}"`);
           res.send(pdfBuffer);
         } catch (err) {
           console.error("[submission offer-letter-pdf] Error:", err);
@@ -1106962,42 +1107104,60 @@ var init_application_forms2 = __esm({
           const candidateCode = cand?.candidateCode || sub.candidateCode || `APP-${String(sub.id).padStart(4, "0")}`;
           const units = await db.select().from(unitsTable);
           let unitName = req.body.unitName || "";
-          if (!unitName && cand?.unitId) {
-            const u = units.find((x2) => x2.id === cand.unitId);
-            if (u) unitName = u.name;
+          let matchedUnit = req.body.unitId ? units.find((x2) => x2.id === Number(req.body.unitId)) : cand?.unitId ? units.find((x2) => x2.id === cand.unitId) : void 0;
+          if (unitName) {
+            const cleanU = unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim().toLowerCase();
+            matchedUnit = units.find((x2) => x2.name.toLowerCase() === cleanU || x2.name.toLowerCase().includes(cleanU)) || matchedUnit;
+          } else if (matchedUnit) {
+            unitName = matchedUnit.name;
           }
           if (!unitName && sub.centerPreference) {
             unitName = String(sub.centerPreference).replace(/[{}"[\]]/g, "").trim().split(",")[0] || "Bangalore";
+            const cleanU = unitName.toLowerCase();
+            matchedUnit = units.find((x2) => x2.name.toLowerCase() === cleanU || x2.name.toLowerCase().includes(cleanU)) || matchedUnit;
           }
           if (!unitName) unitName = "Bangalore";
           const specs = parseSpecializationString(sub.specialization);
           const specialization = req.body.specialization || (specs[0] || "Cataract & IOL");
           const duration3 = req.body.duration ? Number(req.body.duration) : isRetinaSpecialty(specialization) ? 24 : 18;
-          const effectiveDate = req.body.effectiveDate || "6th January 2027";
-          const interviewDate = req.body.interviewDate || (isRetinaSpecialty(specialization) ? "7th December 2026" : "8th December 2026");
+          const effectiveDate = req.body.effectiveDate || "11.01.2027, Monday";
+          const interviewDate = req.body.interviewDate || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
+          const resolvedCmo = formatReportingAuthority(
+            resolveUnitCmoName(unitName, req.body.cmoName || matchedUnit?.cmoName),
+            unitName
+          );
+          const stipendAmount = req.body.stipend || "Rs 40,000";
           const pdfBuffer = await generateOfferLetterPdf({
             candidateName: sub.fullName,
             candidateCode,
             specialization,
             unitName,
-            cmoName: req.body.cmoName,
+            cmoName: resolvedCmo,
             address: sub.permanentAddress || sub.mailingAddress || cand?.address,
             durationMonths: duration3,
             effectiveDate,
             interviewDate,
-            stipendAmount: req.body.stipend || "Rs 40,000"
+            stipendAmount
           });
           const fileName = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
-          await sendOfferLetterWithAttachment({
+          const emailResult = await sendOfferLetterWithAttachment({
             toEmail: sub.email,
             toName: sub.fullName,
             pdfBuffer,
             fileName,
             unitName,
             specialization,
+            cmoName: resolvedCmo,
+            stipendFormatted: stipendAmount,
+            durationMonths: duration3,
             effectiveDate
           });
-          res.json({ success: true, fileName });
+          if (emailResult.sent) {
+            const existingNotes = sub.reviewNotes || "";
+            const nextNotes = existingNotes.includes("[OFFER SENT]") ? existingNotes : `${existingNotes ? `${existingNotes} ` : ""}[OFFER SENT]`.trim();
+            await db.update(applicationSubmissionsTable).set({ reviewNotes: nextNotes }).where(eq(applicationSubmissionsTable.id, sub.id));
+          }
+          res.json({ success: true, fileName, emailSent: emailResult.sent, message: emailResult.reason });
         } catch (err) {
           console.error("[submission send-offer-letter] Error:", err);
           res.status(500).json({ error: err.message || "Failed to send offer letter" });
@@ -1108703,6 +1108863,7 @@ var init_application_forms2 = __esm({
         sections.forEach((sec) => {
           if (!sec.enabled) return;
           sec.fields.forEach((f3) => {
+            if (f3.type === "info" || f3.type === "heading" || f3.type === "static_text" || f3.id === "intro_text") return;
             let val = body[f3.id];
             if (val === void 0) return;
             if (f3.id.startsWith("unit_") && val) {
@@ -1109402,6 +1109563,13 @@ __export(candidates_exports, {
   default: () => candidates_default,
   recalculateCandidateStatus: () => recalculateCandidateStatus
 });
+function createZipArchive2(options) {
+  const pkg = archiver_exports;
+  if (typeof pkg.ZipArchive === "function") return new pkg.ZipArchive(options);
+  if (typeof pkg.default === "function") return pkg.default("zip", options);
+  if (typeof pkg === "function") return pkg("zip", options);
+  throw new Error("ZipArchive constructor unavailable");
+}
 async function fullCandidate(c) {
   const units = await db.select().from(unitsTable);
   const unit = c.unitId ? units.find((u) => u.id === c.unitId) : null;
@@ -1109533,6 +1109701,7 @@ async function fullCandidate(c) {
     phone: c.phone,
     unitId: c.unitId,
     unitName: unit?.name ?? null,
+    unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
     status: c.status,
     mcqScore,
     psychometricScore,
@@ -1109915,7 +1110084,97 @@ async function cascadeDeleteCandidates(ids) {
   });
   await db.delete(candidatesTable).where(inArray4(candidatesTable.id, ids));
 }
-var import_express8, import_pdfkit5, XLSX3, archiver2, router8, HEADER_FONT, HEADER_ALIGN, ROW_EVEN, ROW_ODD, BODY_FONT, BODY_ALIGN, THIN_BORDER, RETINA_FILL, RETINA_FONT, SHEET_HEADER_COLORS, candidates_default;
+async function resolveCandidateOfferContext(id, params) {
+  let c = null;
+  let sub = null;
+  if (id > 0) {
+    const [found] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
+    c = found ?? null;
+    if (c) {
+      const [foundSub] = await db.select().from(applicationSubmissionsTable).where(
+        or(
+          eq(applicationSubmissionsTable.candidateId, c.id),
+          eq(applicationSubmissionsTable.email, c.email)
+        )
+      );
+      sub = foundSub ?? null;
+    }
+  }
+  const units = await db.select().from(unitsTable);
+  const paramUnitId = params.unitId ? Number(params.unitId) : null;
+  const paramUnitName = typeof params.unitName === "string" ? params.unitName.trim() : "";
+  let matchedUnit = paramUnitId ? units.find((u) => u.id === paramUnitId) : void 0;
+  if (!matchedUnit && paramUnitName) {
+    const cleanParamUnit = paramUnitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim().toLowerCase();
+    matchedUnit = units.find(
+      (u) => u.name.toLowerCase() === cleanParamUnit || u.name.toLowerCase() === paramUnitName.toLowerCase() || u.name.toLowerCase().includes(cleanParamUnit) || cleanParamUnit.includes(u.name.toLowerCase())
+    );
+  }
+  if (!matchedUnit && c?.unitId) {
+    matchedUnit = units.find((u) => u.id === c.unitId);
+  }
+  const unitName = paramUnitName ? matchedUnit?.name || paramUnitName : matchedUnit?.name || "Bangalore";
+  const resolvedCmoRaw = resolveUnitCmoName(
+    unitName,
+    typeof params.cmoName === "string" && params.cmoName.trim() ? params.cmoName.trim() : matchedUnit?.cmoName
+  );
+  const reportingAuthority = formatReportingAuthority(resolvedCmoRaw, unitName);
+  const cReviewNotes = sub?.reviewNotes ?? "";
+  let specialization = typeof params.specialization === "string" ? params.specialization.trim() : "";
+  if (!specialization && cReviewNotes.includes("Allocated to ")) {
+    specialization = cReviewNotes.replace("Allocated to ", "").split(" [")[0].trim();
+  }
+  if (!specialization && c) {
+    const prefs = await db.select().from(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, c.id));
+    if (prefs.length > 0) {
+      prefs.sort((a, b) => a.preferenceOrder - b.preferenceOrder);
+      const [topSpec] = await db.select().from(specialitiesTable).where(eq(specialitiesTable.id, prefs[0].specialityId));
+      if (topSpec?.name) specialization = topSpec.name;
+    }
+  }
+  if (!specialization && sub?.specialization) {
+    specialization = parseSpecializationString(sub.specialization)[0] || "";
+  }
+  if (!specialization) specialization = "Vitreo Retina";
+  const stipendInput = params.stipend;
+  let stipendNum = 4e4;
+  let stipendFormatted = "Rs 40,000";
+  if (stipendInput !== void 0 && stipendInput !== null && String(stipendInput).trim() !== "") {
+    const parsed = typeof stipendInput === "number" ? stipendInput : Number(String(stipendInput).replace(/[^0-9]/g, ""));
+    if (/\d/.test(String(stipendInput)) && parsed >= 0) {
+      stipendNum = parsed;
+      stipendFormatted = `Rs ${parsed.toLocaleString("en-IN")}`;
+    } else {
+      stipendFormatted = String(stipendInput).trim();
+    }
+  }
+  const rawDur = params.duration ? Number(String(params.duration).replace(/[^0-9]/g, "")) : 0;
+  const duration3 = rawDur > 0 ? rawDur : isRetinaSpecialty(specialization) ? 24 : 18;
+  const effectiveDate = params.effectiveDate || params.start_date || "11.01.2027, Monday";
+  const interviewDate = params.interviewDate || params.interview_date || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
+  const inductionDate = params.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru";
+  const candidateName = params.candidateName || c?.fullName || "Tejaswini";
+  const candidateCode = params.candidateCode || c?.candidateCode || "SAV-2027-001";
+  const address = params.address || c?.address || sub?.permanentAddress || sub?.mailingAddress || "Sankara Eye Hospital Campus";
+  return {
+    c,
+    sub,
+    matchedUnit,
+    unitName,
+    cmoName: reportingAuthority,
+    specialization,
+    stipendNum,
+    stipendFormatted,
+    duration: duration3,
+    effectiveDate,
+    interviewDate,
+    inductionDate,
+    candidateName,
+    candidateCode,
+    address
+  };
+}
+var import_express8, import_pdfkit5, XLSX3, router8, HEADER_FONT, HEADER_ALIGN, ROW_EVEN, ROW_ODD, BODY_FONT, BODY_ALIGN, THIN_BORDER, RETINA_FILL, RETINA_FONT, SHEET_HEADER_COLORS, candidates_default;
 var init_candidates2 = __esm({
   "src/routes/candidates.ts"() {
     "use strict";
@@ -1109935,7 +1110194,6 @@ var init_candidates2 = __esm({
     init_archiver();
     init_application_forms2();
     init_application_pdf();
-    archiver2 = archiver_exports?.default || archiver_exports;
     router8 = (0, import_express8.Router)();
     router8.get("/candidates", requireAuth, async (req, res) => {
       const programId = req.query["programId"] ? Number(req.query["programId"]) : null;
@@ -1110066,6 +1110324,8 @@ var init_candidates2 = __esm({
           phone: c.phone,
           unitId: c.unitId,
           unitName: unit?.name ?? null,
+          unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
+          offerSent: Boolean(sub?.reviewNotes?.includes("[OFFER SENT]")),
           status: c.status,
           specializations,
           preferences: prefs.map((p) => ({
@@ -1110524,8 +1110784,8 @@ var init_candidates2 = __esm({
           }
         }
         if (mcqScore !== void 0 && mcqScore !== null) {
-          if (mcqScore < 0 || mcqScore > 50) {
-            res.status(400).json({ error: "MCQ score must be between 0 and 50." });
+          if (mcqScore < 0 || mcqScore > 40) {
+            res.status(400).json({ error: "MCQ score must be between 0 and 40 (no negative marking)." });
             return;
           }
         }
@@ -1110697,7 +1110957,7 @@ var init_candidates2 = __esm({
         res.status(500).json({ error: err.message || "An unexpected database error occurred while updating marks." });
       }
     });
-    router8.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+    router8.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator"), async (req, res) => {
       try {
         const { updates } = req.body;
         if (!Array.isArray(updates) || updates.length === 0) {
@@ -1110709,8 +1110969,8 @@ var init_candidates2 = __esm({
         let updatedCount = 0;
         for (const item of updates) {
           if (item.mcqScore !== null && item.mcqScore !== void 0) {
-            if (item.mcqScore < 0 || item.mcqScore > 50) {
-              return res.status(400).json({ error: `MCQ score for candidate #${item.candidateId} must be between 0 and 50.` });
+            if (item.mcqScore < 0 || item.mcqScore > 40) {
+              return res.status(400).json({ error: `MCQ score for candidate #${item.candidateId} must be between 0 and 40 (no negative marking).` });
             }
           }
           const [cand] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, item.candidateId));
@@ -1110909,11 +1111169,26 @@ var init_candidates2 = __esm({
     router8.get("/candidates/export-zip", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
       try {
         const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, req.isMockMode)).orderBy(desc(candidatesTable.createdAt));
-        const archive = archiver2("zip", { zlib: { level: 6 } });
+        const archive = createZipArchive2({ zlib: { level: 6 } });
+        archive.on("warning", (warn) => console.warn("[candidates-export-zip] archiver warning:", warn));
+        archive.on("error", (err) => {
+          console.error("[candidates-export-zip] archiver error:", err);
+          if (!res.headersSent) {
+            res.status(500).json({ error: err?.message || "Archive stream error" });
+          } else {
+            res.end();
+          }
+        });
         const filename = `Candidate_Applications_By_Speciality_${Date.now()}.zip`;
         res.setHeader("Content-Type", "application/zip");
         res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        const finishedPromise = new Promise((resolve4, reject) => {
+          res.on("close", resolve4);
+          res.on("finish", resolve4);
+          res.on("error", reject);
+        });
         archive.pipe(res);
+        const usedPaths = /* @__PURE__ */ new Set();
         for (const c of candidates) {
           try {
             const [sub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
@@ -1110935,14 +1111210,19 @@ var init_candidates2 = __esm({
               specs = ["General_Fellowship"];
             }
             const rawFullName = c.fullName || sub?.fullName || "Candidate";
-            const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+            const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || `Candidate_${c.id}`;
             const rawMobile = c.phone || sub?.phone || "NoMobile";
-            const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "");
+            const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "") || String(c.id);
             for (const spec of specs) {
               const cleanSpec = spec.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
               const folderName = cleanSpec || "General";
-              const fileName = `${cleanFullName}_${cleanSpec}_${cleanMobile}.pdf`;
-              const entryPath = `${folderName}/${fileName}`;
+              let fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}.pdf`;
+              let entryPath = `${folderName}/${fileName}`;
+              if (usedPaths.has(entryPath)) {
+                fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}_${c.id}.pdf`;
+                entryPath = `${folderName}/${fileName}`;
+              }
+              usedPaths.add(entryPath);
               archive.append(buffer, { name: entryPath });
             }
           } catch (err) {
@@ -1110950,6 +1111230,7 @@ var init_candidates2 = __esm({
           }
         }
         await archive.finalize();
+        await finishedPromise;
       } catch (err) {
         console.error("[candidates-export-zip] error:", err);
         if (!res.headersSent) res.status(500).json({ error: err.message || "Failed to generate ZIP archive." });
@@ -1111108,6 +1111389,7 @@ var init_candidates2 = __esm({
         phone: c.phone,
         unitId: c.unitId,
         unitName: unit?.name ?? null,
+        unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
         status: c.status,
         mcqScore: null,
         psychometricScore: null,
@@ -1111347,61 +1111629,24 @@ var init_candidates2 = __esm({
     router8.get("/candidates/:id/offer-letter-pdf", requireAuth, async (req, res) => {
       try {
         const id = Number(req.params.id);
-        let c = null;
-        let sub = null;
-        if (id > 0) {
-          const [found] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
-          c = found;
-          if (c) {
-            const [foundSub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
-            sub = foundSub;
-          }
-        }
-        const units = await db.select().from(unitsTable);
-        let unitName = req.query.unitName || "";
-        if (!unitName && req.query.unitId) {
-          const u = units.find((x2) => x2.id === Number(req.query.unitId));
-          if (u) unitName = u.name;
-        }
-        if (!unitName) {
-          const unit = c?.unitId ? units.find((u) => u.id === c.unitId) : null;
-          unitName = unit?.name || "Bangalore";
-        }
-        const cReviewNotes = sub?.reviewNotes ?? "";
-        let specialization = req.query.specialization || "";
-        if (!specialization) {
-          specialization = cReviewNotes.includes("Allocated to ") ? cReviewNotes.replace("Allocated to ", "").split(" [")[0] : sub?.specialization ? parseSpecializationString(sub.specialization)[0] : "Vitreo Retina";
-        }
-        const stipendQuery = req.query.stipend;
-        let stipendFormatted = "Rs 40,000 (Rupees Forty Thousand Only)";
-        if (stipendQuery) {
-          const num = Number(stipendQuery.replace(/[^0-9]/g, ""));
-          if (num > 0) {
-            stipendFormatted = `Rs ${num.toLocaleString("en-IN")}`;
-          } else {
-            stipendFormatted = stipendQuery;
-          }
-        }
-        const duration3 = req.query.duration ? Number(req.query.duration) : isRetinaSpecialty(specialization) ? 24 : 18;
-        const effectiveDate = req.query.effectiveDate || "11.01.2027, Monday";
-        const candidateName = req.query.candidateName || c?.fullName || "Dr. Tejaswini";
-        const candidateCode = req.query.candidateCode || c?.candidateCode || "SAV-2027-001";
+        const ctx = await resolveCandidateOfferContext(id, req.query);
         const pdfBuffer = await generateOfferLetterPdf({
-          candidateName,
-          candidateCode,
-          specialization: specialization || "Vitreo Retina",
-          unitName,
-          cmoName: req.query.cmoName || "Dr. Kaushik Murali - Chief Medical Officer",
-          address: req.query.address || c?.address || "Sankara Eye Hospital Campus",
-          durationMonths: duration3,
-          effectiveDate,
-          stipendAmount: stipendFormatted,
-          interviewDate: req.query.interviewDate,
-          inductionDate: req.query.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru"
+          candidateName: ctx.candidateName,
+          candidateCode: ctx.candidateCode,
+          specialization: ctx.specialization,
+          unitName: ctx.unitName,
+          cmoName: ctx.cmoName,
+          address: ctx.address,
+          durationMonths: ctx.duration,
+          effectiveDate: ctx.effectiveDate,
+          stipendAmount: ctx.stipendFormatted,
+          interviewDate: ctx.interviewDate,
+          inductionDate: ctx.inductionDate
         });
-        const filename = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
+        const filename = `Fellowship_Offer_Letter_${ctx.candidateCode}.pdf`;
+        const disposition = req.query.download === "1" ? "attachment" : "inline";
         res.setHeader("Content-Type", "application/pdf");
-        res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+        res.setHeader("Content-Disposition", `${disposition}; filename="${filename}"`);
         res.send(pdfBuffer);
       } catch (err) {
         console.error("[offer-letter-pdf] Error:", err);
@@ -1111466,67 +1111711,62 @@ var init_candidates2 = __esm({
     router8.post("/candidates/:id/send-offer-letter", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
       try {
         const id = Number(req.params.id);
-        const [c] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
-        if (!c) {
+        if (!id || isNaN(id)) {
+          res.status(400).json({ error: "A registered candidate must be selected to dispatch an offer letter email." });
+          return;
+        }
+        const ctx = await resolveCandidateOfferContext(id, req.body || {});
+        if (!ctx.c) {
           res.status(404).json({ error: "Candidate not found" });
           return;
         }
-        const [sub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
-        const units = await db.select().from(unitsTable);
-        let unitName = req.body.unitName || "";
-        if (!unitName && req.body.unitId) {
-          const u = units.find((x2) => x2.id === Number(req.body.unitId));
-          if (u) unitName = u.name;
+        if (!ctx.c.email) {
+          res.status(400).json({ error: "Candidate does not have an email address on record." });
+          return;
         }
-        if (!unitName) {
-          const unit = c.unitId ? units.find((u) => u.id === c.unitId) : null;
-          unitName = unit?.name || "Jaipur";
+        if (ctx.matchedUnit && ctx.matchedUnit.id !== ctx.c.unitId && req.body?.persistAllocation !== false) {
+          await db.update(candidatesTable).set({ unitId: ctx.matchedUnit.id }).where(eq(candidatesTable.id, ctx.c.id));
         }
-        const cReviewNotes = sub?.reviewNotes ?? "";
-        let specialization = req.body.specialization || "";
-        if (!specialization) {
-          specialization = cReviewNotes.includes("Allocated to ") ? cReviewNotes.replace("Allocated to ", "").split(" [")[0] : sub?.specialization ? parseSpecializationString(sub.specialization)[0] : "Cataract & IOL";
-        }
-        const stipendBody = req.body.stipend;
-        let stipendFormatted = "Rs 40,000 (Rupees Forty Thousand Only)";
-        if (stipendBody) {
-          const num = typeof stipendBody === "number" ? stipendBody : Number(String(stipendBody).replace(/[^0-9]/g, ""));
-          if (num > 0) {
-            stipendFormatted = `Rs ${num.toLocaleString("en-IN")}`;
-          } else {
-            stipendFormatted = String(stipendBody);
-          }
-        }
-        const duration3 = req.body.duration ? Number(String(req.body.duration).replace(/[^0-9]/g, "")) : isRetinaSpecialty(specialization) ? 24 : 18;
-        const effectiveDate = req.body.effectiveDate || req.body.start_date || "11.01.2027, Monday";
-        const interviewDate = req.body.interviewDate || req.body.interview_date || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
         const pdfBuffer = await generateOfferLetterPdf({
-          candidateName: req.body.candidateName || c.fullName,
-          candidateCode: c.candidateCode,
-          specialization: specialization || "Cataract & IOL",
-          unitName,
-          cmoName: req.body.cmoName,
-          address: req.body.address || c.address,
-          durationMonths: duration3,
-          effectiveDate,
-          stipendAmount: stipendFormatted,
-          interviewDate,
-          inductionDate: req.body.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru"
+          candidateName: ctx.candidateName,
+          candidateCode: ctx.candidateCode,
+          specialization: ctx.specialization,
+          unitName: ctx.unitName,
+          cmoName: ctx.cmoName,
+          address: ctx.address,
+          durationMonths: ctx.duration,
+          effectiveDate: ctx.effectiveDate,
+          stipendAmount: ctx.stipendFormatted,
+          interviewDate: ctx.interviewDate,
+          inductionDate: ctx.inductionDate
         });
-        const fileName = `Fellowship_Offer_Letter_${c.candidateCode}.pdf`;
+        const fileName = `Fellowship_Offer_Letter_${ctx.candidateCode}.pdf`;
         const emailResult = await sendOfferLetterWithAttachment({
-          toEmail: c.email,
-          toName: c.fullName,
+          toEmail: ctx.c.email,
+          toName: ctx.candidateName,
           pdfBuffer,
           fileName,
-          specialization,
-          unitName
+          specialization: ctx.specialization,
+          unitName: ctx.unitName,
+          cmoName: ctx.cmoName,
+          stipendFormatted: ctx.stipendFormatted,
+          durationMonths: ctx.duration,
+          effectiveDate: ctx.effectiveDate
         });
+        if (emailResult.sent && ctx.sub) {
+          const existingNotes = ctx.sub.reviewNotes || "";
+          const nextNotes = existingNotes.includes("[OFFER SENT]") ? existingNotes : `${existingNotes ? `${existingNotes} ` : ""}[OFFER SENT]`.trim();
+          await db.update(applicationSubmissionsTable).set({ reviewNotes: nextNotes }).where(eq(applicationSubmissionsTable.id, ctx.sub.id));
+        }
         res.json({
           success: true,
           fileName,
+          unitName: ctx.unitName,
+          cmoName: ctx.cmoName,
+          specialization: ctx.specialization,
+          stipend: ctx.stipendFormatted,
           emailSent: emailResult.sent,
-          message: emailResult.sent ? "Offer letter dispatched by email and ready for download." : "Offer letter PDF generated successfully. (Note: Email was not sent because SMTP is not configured. Download PDF directly)."
+          message: emailResult.sent ? `Offer letter emailed to ${ctx.c.email} (${ctx.specialization} \xB7 ${ctx.unitName} \xB7 ${ctx.cmoName}).` : emailResult.reason || "Offer letter PDF generated, but email could not be sent. Verify SMTP Email Settings."
         });
       } catch (err) {
         console.error("[send-offer-letter] Error:", err);
@@ -1127274,20 +1127514,20 @@ var require_axios = __commonJS({
       }, env);
       const {
         fetch: envFetch,
-        Request: Request3,
-        Response: Response4
+        Request: Request4,
+        Response: Response5
       } = env;
       const isFetchSupported = envFetch ? isFunction(envFetch) : typeof fetch === "function";
-      const isRequestSupported = isFunction(Request3);
-      const isResponseSupported = isFunction(Response4);
+      const isRequestSupported = isFunction(Request4);
+      const isResponseSupported = isFunction(Response5);
       if (!isFetchSupported) {
         return false;
       }
       const isReadableStreamSupported = isFetchSupported && isFunction(ReadableStream2);
-      const encodeText = isFetchSupported && (typeof TextEncoder2 === "function" ? /* @__PURE__ */ ((encoder) => (str) => encoder.encode(str))(new TextEncoder2()) : async (str) => new Uint8Array(await new Request3(str).arrayBuffer()));
+      const encodeText = isFetchSupported && (typeof TextEncoder2 === "function" ? /* @__PURE__ */ ((encoder) => (str) => encoder.encode(str))(new TextEncoder2()) : async (str) => new Uint8Array(await new Request4(str).arrayBuffer()));
       const supportsRequestStream = isRequestSupported && isReadableStreamSupported && test(() => {
         let duplexAccessed = false;
-        const request = new Request3(platform.origin, {
+        const request = new Request4(platform.origin, {
           body: new ReadableStream2(),
           method: "POST",
           get duplex() {
@@ -1127301,7 +1127541,7 @@ var require_axios = __commonJS({
         }
         return duplexAccessed && !hasContentType;
       });
-      const supportsResponseStream = isResponseSupported && isReadableStreamSupported && test(() => utils$1.isReadableStream(new Response4("").body));
+      const supportsResponseStream = isResponseSupported && isReadableStreamSupported && test(() => utils$1.isReadableStream(new Response5("").body));
       const resolvers = {
         stream: supportsResponseStream && ((res) => res.body)
       };
@@ -1127324,7 +1127564,7 @@ var require_axios = __commonJS({
           return body.size;
         }
         if (utils$1.isSpecCompliantForm(body)) {
-          const _request = new Request3(platform.origin, {
+          const _request = new Request4(platform.origin, {
             method: "POST",
             body
           });
@@ -1127385,7 +1127625,7 @@ var require_axios = __commonJS({
             }
           }
           if (onUploadProgress && supportsRequestStream && method !== "get" && method !== "head" && (requestContentLength = await resolveBodyLength(headers, data)) !== 0) {
-            let _request = new Request3(url4, {
+            let _request = new Request4(url4, {
               method: "POST",
               body: data,
               duplex: "half"
@@ -1127402,7 +1127642,7 @@ var require_axios = __commonJS({
           if (!utils$1.isString(withCredentials)) {
             withCredentials = withCredentials ? "include" : "omit";
           }
-          const isCredentialsSupported = isRequestSupported && "credentials" in Request3.prototype;
+          const isCredentialsSupported = isRequestSupported && "credentials" in Request4.prototype;
           if (utils$1.isFormData(data)) {
             const contentType = headers.getContentType();
             if (contentType && /^multipart\/form-data/i.test(contentType) && !/boundary=/i.test(contentType)) {
@@ -1127419,7 +1127659,7 @@ var require_axios = __commonJS({
             duplex: "half",
             credentials: isCredentialsSupported ? withCredentials : void 0
           };
-          request = isRequestSupported && new Request3(url4, resolvedOptions);
+          request = isRequestSupported && new Request4(url4, resolvedOptions);
           let response = await (isRequestSupported ? _fetch(request, fetchOptions) : _fetch(url4, resolvedOptions));
           if (hasMaxContentLength) {
             const declaredLength = utils$1.toFiniteNumber(response.headers.get("content-length"));
@@ -1127445,7 +1127685,7 @@ var require_axios = __commonJS({
               }
               onProgress && onProgress(loadedBytes);
             };
-            response = new Response4(trackStream(response.body, DEFAULT_CHUNK_SIZE, onChunkProgress, () => {
+            response = new Response5(trackStream(response.body, DEFAULT_CHUNK_SIZE, onChunkProgress, () => {
               flush && flush();
               unsubscribe && unsubscribe();
             }), options);
@@ -1127501,10 +1127741,10 @@ var require_axios = __commonJS({
       let env = config2 && config2.env || {};
       const {
         fetch: fetch3,
-        Request: Request3,
-        Response: Response4
+        Request: Request4,
+        Response: Response5
       } = env;
-      const seeds = [Request3, Response4, fetch3];
+      const seeds = [Request4, Response5, fetch3];
       let len = seeds.length, i2 = len, seed, target, map2 = seedCache;
       while (i2--) {
         seed = seeds[i2];
@@ -1135892,6 +1136132,7 @@ router6.get("/units", requireAuth, async (_req, res) => {
     name: u.name,
     city: u.city,
     location: u.location,
+    cmoName: u.cmoName ?? null,
     candidateCount: counts.get(u.id) ?? 0,
     staffCount: staffCounts.get(u.id) ?? 0
   })));
@@ -1135911,6 +1136152,7 @@ router6.get("/units/:id", requireAuth, async (req, res) => {
     name: unit.name,
     city: unit.city,
     location: unit.location,
+    cmoName: unit.cmoName ?? null,
     staff: staff.map((u) => ({
       id: u.id,
       fullName: u.fullName,
@@ -1135938,25 +1136180,26 @@ router6.get("/units/:id", requireAuth, async (req, res) => {
   });
 });
 router6.post("/units", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
-  const { name: name2, city, location } = req.body;
+  const { name: name2, city, location, cmoName } = req.body;
   if (!name2) {
     res.status(400).json({ error: "name required" });
     return;
   }
-  const [u] = await db.insert(unitsTable).values({ name: name2, city: city ?? null, location: location ?? null }).returning();
+  const [u] = await db.insert(unitsTable).values({ name: name2, city: city ?? null, location: location ?? null, cmoName: cmoName ?? null }).returning();
   if (!u) {
     res.status(500).json({ error: "Failed" });
     return;
   }
-  res.json({ id: u.id, name: u.name, city: u.city, location: u.location, candidateCount: 0, staffCount: 0 });
+  res.json({ id: u.id, name: u.name, city: u.city, location: u.location, cmoName: u.cmoName ?? null, candidateCount: 0, staffCount: 0 });
 });
 router6.patch("/units/:id", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
   const id = Number(req.params.id);
-  const { name: name2, city, location } = req.body;
+  const { name: name2, city, location, cmoName } = req.body;
   const update = {};
   if (name2 !== void 0) update["name"] = name2;
   if (city !== void 0) update["city"] = city;
   if (location !== void 0) update["location"] = location;
+  if (cmoName !== void 0) update["cmoName"] = cmoName;
   const [u] = await db.update(unitsTable).set(update).where(eq(unitsTable.id, id)).returning();
   if (!u) {
     res.status(404).json({ error: "Not found" });
@@ -1137329,10 +1137572,10 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
           "Candidate Code": c.candidateCode,
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "\u2014",
-          "MCQ Marks (/50)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "\u2014",
-          "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "\u2014",
+          "MCQ Marks (/40)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "\u2014",
           "Doctor Viva (/50)": consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending",
-          "Final Score": totalScore != null ? Number(totalScore.toFixed(2)) : null,
+          "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "\u2014",
+          "Total (/100)": totalScore != null ? Number(totalScore.toFixed(2)) : null,
           "Rank": 0,
           // Will be filled after sorting
           "Status": status,
@@ -1137343,14 +1137586,14 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
       }
     }
     rawRows.sort((a, b) => {
-      if (a["Final Score"] === null && b["Final Score"] === null) return 0;
-      if (a["Final Score"] === null) return 1;
-      if (b["Final Score"] === null) return -1;
-      return b["Final Score"] - a["Final Score"];
+      if (a["Total (/100)"] === null && b["Total (/100)"] === null) return 0;
+      if (a["Total (/100)"] === null) return 1;
+      if (b["Total (/100)"] === null) return -1;
+      return b["Total (/100)"] - a["Total (/100)"];
     });
     let rank = 1;
     for (let i2 = 0; i2 < rawRows.length; i2++) {
-      if (rawRows[i2]["Final Score"] !== null) {
+      if (rawRows[i2]["Total (/100)"] !== null) {
         rawRows[i2]["Rank"] = rank++;
       } else {
         rawRows[i2]["Rank"] = "\u2014";
@@ -1137358,19 +1137601,18 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
     }
     const finalRows = rawRows.map((row) => ({
       "Candidate Name": row["Candidate Name"],
+      "Candidate Code": row["Candidate Code"],
       "Specialty": row["Specialty"],
-      "MCQ Marks": row["MCQ Marks"],
-      "Mind Mapping Marks": row["Mind Mapping Marks"],
-      "Doctor 1 Marks": row["Doctor 1 Marks"],
-      "Doctor 2 Marks": row["Doctor 2 Marks"],
-      "Doctor 3 Marks": row["Doctor 3 Marks"],
-      "Doctor 4 Marks": row["Doctor 4 Marks"],
-      "Average Viva": row["Average Viva"],
-      "Final Score": row["Final Score"] !== null ? Number(row["Final Score"].toFixed(2)) : "\u2014",
+      "Preference #": row["Preference #"],
+      "MCQ Marks (/40)": row["MCQ Marks (/40)"],
+      "Doctor Viva (/50)": row["Doctor Viva (/50)"],
+      "Mind Matter (/10)": row["Mind Matter (/10)"],
+      "Total (/100)": row["Total (/100)"] !== null ? Number(row["Total (/100)"].toFixed(2)) : "\u2014",
       "Rank": row["Rank"],
       "Status": row["Status"],
       "Panel": row["Panel"],
-      "Evaluators": row["Evaluators"]
+      "Speciality Panel Doctor": row["Speciality Panel Doctor"],
+      "Mind Matter Evaluator": row["Mind Matter Evaluator"]
     }));
     const wb = XLSX4.utils.book_new();
     const sheetTitle = specId !== void 0 ? allSpecs.find((s2) => s2.id === specId)?.name || "Specialized" : "Central Marksheet";
@@ -1137461,10 +1137703,10 @@ router15.get("/interviews/scores/specialty-export", requireAuth, requireRole("su
         "Code": spec.code,
         "Total Candidates": specCandidates.length,
         "VIVA Evaluated": vivaScores.length,
-        "Avg MCQ (Max 50)": avg2(mcqScores) ?? "\u2014",
+        "Avg MCQ (Max 40)": avg2(mcqScores) ?? "\u2014",
         "Avg VIVA (Max 50)": avg2(vivaScores) ?? "\u2014",
         "Avg Mind Matter (Max 10)": avg2(mindScores) ?? "\u2014",
-        "Avg Total (Max 110)": avgTotal.length > 0 ? Math.round(avgTotal.reduce((a, b) => a + b, 0) / avgTotal.length * 10) / 10 : "\u2014"
+        "Avg Total (Max 100)": avgTotal.length > 0 ? Math.round(avgTotal.reduce((a, b) => a + b, 0) / avgTotal.length * 10) / 10 : "\u2014"
       };
     });
     const detailRows = [];
@@ -1137484,11 +1137726,11 @@ router15.get("/interviews/scores/specialty-export", requireAuth, requireRole("su
           "Specialty": spec.name,
           "Candidate Name": c.fullName,
           "Candidate Code": c.candidateCode,
-          "MCQ (Max 50)": mcq != null ? Number(mcq.toFixed(1)) : "\u2014",
-          "Mind Matter (Max 10)": mm != null ? Number(mm.toFixed(1)) : "\u2014",
+          "MCQ (Max 40)": mcq != null ? Number(mcq.toFixed(1)) : "\u2014",
           "Doctor Viva (Max 50)": viva != null ? Number(viva.toFixed(1)) : "Pending",
+          "Mind Matter (Max 10)": mm != null ? Number(mm.toFixed(1)) : "\u2014",
           "Panel Doctor": evaluatorName,
-          "Total (Max 110)": mcq !== null || viva !== null || mm !== null ? Math.round(total * 10) / 10 : "\u2014",
+          "Total (Max 100)": mcq !== null || viva !== null || mm !== null ? Math.round(total * 10) / 10 : "\u2014",
           "Status": c.status
         };
         detailRows.push(row);
@@ -1137496,8 +1137738,8 @@ router15.get("/interviews/scores/specialty-export", requireAuth, requireRole("su
     }
     detailRows.sort((a, b) => {
       if (a["Specialty"] !== b["Specialty"]) return a["Specialty"].localeCompare(b["Specialty"]);
-      const ta = typeof a["Total (Max 110)"] === "number" ? a["Total (Max 110)"] : -1;
-      const tb = typeof b["Total (Max 110)"] === "number" ? b["Total (Max 110)"] : -1;
+      const ta = typeof a["Total (Max 100)"] === "number" ? a["Total (Max 100)"] : -1;
+      const tb = typeof b["Total (Max 100)"] === "number" ? b["Total (Max 100)"] : -1;
       return tb - ta;
     });
     const doctorRows = allDoctors.map((doc) => {
@@ -1138982,6 +1139224,92 @@ function buildStyledSheet3(rows, headerColorHex = "0B4A8F") {
   ws["!rows"] = [{ hpt: 22 }, ...Array(numRows).fill({ hpt: 18 })];
   return ws;
 }
+function parseRankingFilters(query) {
+  const parseNum = (key) => {
+    const val = query[key];
+    if (!val || val === "all") return void 0;
+    const num = Number(val);
+    return Number.isFinite(num) && num > 0 ? num : void 0;
+  };
+  const parseStr = (key) => {
+    const val = query[key];
+    if (!val || val === "all") return void 0;
+    const s2 = String(val).trim();
+    return s2.length > 0 ? s2 : void 0;
+  };
+  return {
+    specFilter: parseNum("specialityId"),
+    segmentFilter: parseStr("segment"),
+    examFilter: parseNum("examId"),
+    vivaStatusFilter: parseStr("vivaStatus"),
+    statusFilter: parseStr("status"),
+    searchQuery: parseStr("q")
+  };
+}
+function matchesVivaStatusFilter(vivaStatus, filter2) {
+  if (!filter2) return true;
+  if (filter2 === "evaluated") return vivaStatus === "complete" || vivaStatus === "override";
+  return vivaStatus === filter2;
+}
+function matchesAdmissionStatusFilter(candStatus, filter2) {
+  if (!filter2) return true;
+  const normalized = (candStatus || "pending").toLowerCase();
+  if (filter2.toLowerCase() === "allocated") {
+    return normalized === "allocated" || normalized === "accepted" || normalized === "upgraded";
+  }
+  return normalized === filter2.toLowerCase();
+}
+function matchesSearchFilter(score, cand, q) {
+  if (!q) return true;
+  const needle = q.toLowerCase();
+  return score.fullName.toLowerCase().includes(needle) || score.candidateCode.toLowerCase().includes(needle) || (cand?.email || "").toLowerCase().includes(needle) || (cand?.phone || "").toLowerCase().includes(needle);
+}
+async function loadFilteredRankingContext(programId, isMock, filters) {
+  let scores = await computeScoresForProgram(programId, isMock);
+  if (filters.examFilter) {
+    const { examAttemptsTable: examAttemptsTable2, candidateExamAssignmentsTable: candidateExamAssignmentsTable3 } = await Promise.resolve().then(() => (init_src(), src_exports));
+    const [examAttempts, examAssignments] = await Promise.all([
+      readDb.select().from(examAttemptsTable2).where(eq(examAttemptsTable2.examId, filters.examFilter)),
+      readDb.select().from(candidateExamAssignmentsTable3).where(eq(candidateExamAssignmentsTable3.examId, filters.examFilter))
+    ]);
+    const examCandIds = /* @__PURE__ */ new Set([
+      ...examAttempts.map((a) => a.candidateId),
+      ...examAssignments.map((a) => a.candidateId)
+    ]);
+    scores = scores.filter((s2) => examCandIds.has(s2.candidateId));
+  }
+  const allSpecs = await readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId));
+  const candidateIds = scores.map((s2) => s2.candidateId);
+  const candidates = candidateIds.length > 0 ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candidateIds)) : [];
+  const candMap = new Map(candidates.map((c) => [c.id, c]));
+  if (filters.specFilter) {
+    scores = scores.filter((s2) => s2.specialityScores[filters.specFilter] !== void 0);
+  }
+  if (filters.segmentFilter) {
+    scores = scores.filter(
+      (s2) => s2.preferenceSpecIds.some((id) => {
+        const spec = allSpecs.find((sp) => sp.id === id);
+        return spec ? getSpecialitySegment(spec.name) === filters.segmentFilter : false;
+      })
+    );
+  }
+  if (filters.statusFilter) {
+    scores = scores.filter(
+      (s2) => matchesAdmissionStatusFilter(candMap.get(s2.candidateId)?.status, filters.statusFilter)
+    );
+  }
+  if (filters.searchQuery) {
+    scores = scores.filter(
+      (s2) => matchesSearchFilter(s2, candMap.get(s2.candidateId), filters.searchQuery)
+    );
+  }
+  const filteredSpecs = allSpecs.filter((spec) => {
+    if (filters.specFilter && spec.id !== filters.specFilter) return false;
+    if (filters.segmentFilter && getSpecialitySegment(spec.name) !== filters.segmentFilter) return false;
+    return true;
+  });
+  return { scores, allSpecs, filteredSpecs, candidates, candMap };
+}
 router18.get(
   "/rankings",
   requireAuth,
@@ -1138993,61 +1139321,41 @@ router18.get(
       return;
     }
     try {
-      const specFilter = req.query["specialityId"] ? Number(req.query["specialityId"]) : void 0;
-      const segmentFilter = req.query["segment"] ? String(req.query["segment"]) : void 0;
-      const examFilter = req.query["examId"] ? Number(req.query["examId"]) : void 0;
-      const scores = await computeScoresForProgram(programId, Boolean(req.isMockMode));
-      const specs = await readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId));
-      let filteredScores = scores;
-      if (examFilter) {
-        const { examAttemptsTable: examAttemptsTable2, candidateExamAssignmentsTable: candidateExamAssignmentsTable3 } = await Promise.resolve().then(() => (init_src(), src_exports));
-        const examAttempts = await readDb.select().from(examAttemptsTable2).where(eq(examAttemptsTable2.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable3).where(eq(candidateExamAssignmentsTable3.examId, examFilter));
-        const examCandIds = /* @__PURE__ */ new Set([
-          ...examAttempts.map((a) => a.candidateId),
-          ...examAssignments.map((a) => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          filteredScores = filteredScores.filter((s2) => examCandIds.has(s2.candidateId));
-        }
-      }
-      const candidateIds = filteredScores.map((s2) => s2.candidateId);
-      const candidates = candidateIds.length > 0 ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candidateIds)) : [];
+      const filters = parseRankingFilters(req.query);
+      const { scores, allSpecs, candidates } = await loadFilteredRankingContext(
+        programId,
+        Boolean(req.isMockMode),
+        filters
+      );
       const unitIds = [...new Set(candidates.map((c) => c.unitId).filter(Boolean))];
       const units = unitIds.length > 0 ? await readDb.select().from(unitsTable).where(inArray(unitsTable.id, unitIds)) : [];
-      if (specFilter) {
-        filteredScores = filteredScores.filter((s2) => s2.specialityScores[specFilter] !== void 0);
-      }
-      if (segmentFilter) {
-        filteredScores = filteredScores.filter((s2) => {
-          return s2.preferenceSpecIds.some((id) => {
-            const spec = specs.find((sp) => sp.id === id);
-            return spec ? getSpecialitySegment(spec.name) === segmentFilter : false;
-          });
-        });
-      }
+      const filteredScores = filters.vivaStatusFilter ? scores.filter((s2) => {
+        const targetSpecId = filters.specFilter || s2.preferenceSpecIds[0];
+        const vivaStatus = targetSpecId ? s2.specialityVivaStatus[targetSpecId] ?? "complete" : "complete";
+        return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+      }) : scores;
       res.json(filteredScores.map((s2) => {
-        const topSpecId = specFilter || s2.preferenceSpecIds[0];
-        const topSpec = topSpecId ? specs.find((x2) => x2.id === topSpecId) : null;
+        const topSpecId = filters.specFilter || s2.preferenceSpecIds[0];
+        const topSpec = topSpecId ? allSpecs.find((x2) => x2.id === topSpecId) : null;
         const cand = candidates.find((c) => c.id === s2.candidateId);
         const unit = cand?.unitId ? units.find((u) => u.id === cand.unitId) : null;
-        const vivaStatus = specFilter ? s2.specialityVivaStatus[specFilter] ?? "complete" : topSpecId ? s2.specialityVivaStatus[topSpecId] ?? "complete" : "complete";
-        const enabledDoctorCount = specFilter ? s2.specialityEnabledDoctorCount[specFilter] ?? 0 : topSpecId ? s2.specialityEnabledDoctorCount[topSpecId] ?? 0 : 0;
+        const vivaStatus = filters.specFilter ? s2.specialityVivaStatus[filters.specFilter] ?? "complete" : topSpecId ? s2.specialityVivaStatus[topSpecId] ?? "complete" : "complete";
+        const enabledDoctorCount = filters.specFilter ? s2.specialityEnabledDoctorCount[filters.specFilter] ?? 0 : topSpecId ? s2.specialityEnabledDoctorCount[topSpecId] ?? 0 : 0;
         return {
           candidateId: s2.candidateId,
           candidateCode: s2.candidateCode,
           fullName: s2.fullName,
           mcqScore: s2.mcqScore,
           psychometricScore: s2.psychometricScore,
-          interviewScore: specFilter ? s2.specialityInterviewScores[specFilter] ?? 0 : s2.interviewScore,
-          totalScore: specFilter ? s2.specialityScores[specFilter] ?? 0 : s2.totalScore,
-          rank: specFilter ? s2.specialityRanks[specFilter] ?? null : null,
+          interviewScore: filters.specFilter ? s2.specialityInterviewScores[filters.specFilter] ?? 0 : s2.interviewScore,
+          totalScore: filters.specFilter ? s2.specialityScores[filters.specFilter] ?? 0 : s2.totalScore,
+          rank: filters.specFilter ? s2.specialityRanks[filters.specFilter] ?? null : null,
           specialityRank: topSpecId ? s2.specialityRanks[topSpecId] ?? null : null,
           segmentRank: null,
           topPreference: topSpec?.name ?? null,
-          appliedSpecialityNames: s2.preferenceSpecIds.map((id) => specs.find((sp) => sp.id === id)?.name).filter(Boolean),
+          appliedSpecialityNames: s2.preferenceSpecIds.map((id) => allSpecs.find((sp) => sp.id === id)?.name).filter(Boolean),
           specialityBreakdown: s2.preferenceSpecIds.map((id) => {
-            const sp = specs.find((x2) => x2.id === id);
+            const sp = allSpecs.find((x2) => x2.id === id);
             return {
               specialityId: id,
               specialityName: sp?.name ?? "",
@@ -1139084,33 +1139392,26 @@ router18.get(
       return;
     }
     try {
-      const specFilter = req.query["specialityId"] && req.query["specialityId"] !== "all" ? Number(req.query["specialityId"]) : void 0;
-      const examFilter = req.query["examId"] && req.query["examId"] !== "all" ? Number(req.query["examId"]) : void 0;
-      let scores = await computeScoresForProgram(programId, Boolean(req.isMockMode));
-      if (examFilter && !isNaN(examFilter)) {
-        const { examAttemptsTable: examAttemptsTable2, candidateExamAssignmentsTable: candidateExamAssignmentsTable3 } = await Promise.resolve().then(() => (init_src(), src_exports));
-        const examAttempts = await readDb.select().from(examAttemptsTable2).where(eq(examAttemptsTable2.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable3).where(eq(candidateExamAssignmentsTable3.examId, examFilter));
-        const examCandIds = /* @__PURE__ */ new Set([
-          ...examAttempts.map((a) => a.candidateId),
-          ...examAssignments.map((a) => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          scores = scores.filter((s2) => examCandIds.has(s2.candidateId));
-        }
-      }
-      const allSpecs = await readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId));
-      const specs = specFilter && !isNaN(specFilter) ? allSpecs.filter((s2) => s2.id === specFilter) : allSpecs;
-      const candIds = scores.map((s2) => s2.candidateId);
-      const candidates = candIds.length > 0 ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candIds)) : [];
+      const filters = parseRankingFilters(req.query);
+      const { scores, allSpecs, filteredSpecs, candMap } = await loadFilteredRankingContext(
+        programId,
+        Boolean(req.isMockMode),
+        filters
+      );
       const units = await readDb.select().from(unitsTable);
       const unitMap = new Map(units.map((u) => [u.id, u.name]));
-      const candMap = new Map(candidates.map((c) => [c.id, c]));
       const specNameMap = new Map(allSpecs.map((s2) => [s2.id, s2.name]));
       const wb = XLSX5.utils.book_new();
       const consolidatedRows = [];
-      for (const spec of specs) {
-        const specCandidates = scores.filter((s2) => s2.specialityScores[spec.id] !== void 0);
+      const hasAnyNarrowingFilter = Boolean(
+        filters.vivaStatusFilter || filters.statusFilter || filters.searchQuery || filters.examFilter
+      );
+      for (const spec of filteredSpecs) {
+        const specCandidates = scores.filter((s2) => {
+          if (s2.specialityScores[spec.id] === void 0) return false;
+          const vivaStatus = s2.specialityVivaStatus[spec.id] ?? "complete";
+          return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+        });
         specCandidates.sort((a, b) => {
           const pendA = a.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
           const pendB = b.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
@@ -1139120,6 +1139421,9 @@ router18.get(
           if (scoreB !== scoreA) return scoreB - scoreA;
           return (a.specialityRanks[spec.id] ?? 9999) - (b.specialityRanks[spec.id] ?? 9999);
         });
+        if (specCandidates.length === 0 && hasAnyNarrowingFilter && filteredSpecs.length > 1) {
+          continue;
+        }
         const specRows = specCandidates.map((s2) => {
           const isPending = s2.specialityVivaStatus[spec.id] === "pending";
           const rank = isPending ? "Pending" : s2.specialityRanks[spec.id] ?? "Pending";
@@ -1139133,10 +1139437,10 @@ router18.get(
             "Student Name": s2.fullName,
             "Speciality": spec.name,
             "Other Applied Specialities": otherSpecs || "\u2014",
-            "MCQ (/50)": Number(s2.mcqScore.toFixed(1)),
+            "MCQ (/40)": Number(s2.mcqScore.toFixed(1)),
             "Mind Matters (/10)": Number(s2.psychometricScore.toFixed(1)),
             "Doctor Viva (/50)": isPending ? "Pending" : Number(intScore.toFixed(1)),
-            "Total (/110)": Number(totalScore.toFixed(2)),
+            "Total (/100)": Number(totalScore.toFixed(2)),
             "Status": cand?.status || "approved",
             "Allocated Unit": cand?.unitId ? unitMap.get(cand.unitId) || "\u2014" : "\u2014"
           };
@@ -1139144,12 +1139448,19 @@ router18.get(
           return row;
         });
         const sheetName = spec.name.replace(/[\\/?*\[\]:]/g, "").substring(0, 30);
-        const wsSpec = buildStyledSheet3(specRows, "0B4A8F");
+        const wsSpec = buildStyledSheet3(
+          specRows.length > 0 ? specRows : [{ "Message": "No candidates matched the active filters" }],
+          "0B4A8F"
+        );
         XLSX5.utils.book_append_sheet(wb, wsSpec, sheetName);
       }
-      if (!specFilter && consolidatedRows.length > 0) {
+      if (!filters.specFilter && consolidatedRows.length > 0) {
         const wsAll = buildStyledSheet3(consolidatedRows, "1E293B");
         XLSX5.utils.book_append_sheet(wb, wsAll, "Consolidated Merit List");
+      }
+      if (wb.SheetNames.length === 0) {
+        const wsEmpty = buildStyledSheet3([{ "Message": "No candidates matched the active filters" }], "0B4A8F");
+        XLSX5.utils.book_append_sheet(wb, wsEmpty, "Rankings");
       }
       const buf = XLSX5.write(wb, { type: "buffer", bookType: "xlsx", cellStyles: true });
       const now = /* @__PURE__ */ new Date();
@@ -1139160,7 +1139471,7 @@ router18.get(
       const mm = String(now.getMinutes()).padStart(2, "0");
       const timestamp2 = `${YYYY}${MM}${DD}_${HH}${mm}`;
       const filename = `Rankings_${timestamp2}.xlsx`;
-      res.setHeader("Content-Disposition", `attachment; filename=${filename}`);
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.send(buf);
     } catch (e2) {
@@ -1139179,37 +1139490,25 @@ router18.get(
       return;
     }
     try {
-      const specFilter = req.query["specialityId"] && req.query["specialityId"] !== "all" ? Number(req.query["specialityId"]) : void 0;
-      const examFilter = req.query["examId"] && req.query["examId"] !== "all" ? Number(req.query["examId"]) : void 0;
-      let scores = await computeScoresForProgram(programId, Boolean(req.isMockMode));
-      if (examFilter && !isNaN(examFilter)) {
-        const { examAttemptsTable: examAttemptsTable2, candidateExamAssignmentsTable: candidateExamAssignmentsTable3 } = await Promise.resolve().then(() => (init_src(), src_exports));
-        const examAttempts = await readDb.select().from(examAttemptsTable2).where(eq(examAttemptsTable2.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable3).where(eq(candidateExamAssignmentsTable3.examId, examFilter));
-        const examCandIds = /* @__PURE__ */ new Set([
-          ...examAttempts.map((a) => a.candidateId),
-          ...examAssignments.map((a) => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          scores = scores.filter((s2) => examCandIds.has(s2.candidateId));
-        }
-      }
-      const [programs, allSpecs, units] = await Promise.all([
+      const filters = parseRankingFilters(req.query);
+      const [programRows, units, context] = await Promise.all([
         readDb.select().from(programsTable).where(eq(programsTable.id, programId)),
-        readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId)),
-        readDb.select().from(unitsTable)
+        readDb.select().from(unitsTable),
+        loadFilteredRankingContext(programId, Boolean(req.isMockMode), filters)
       ]);
-      const program = programs[0];
-      const specs = specFilter && !isNaN(specFilter) ? allSpecs.filter((s2) => s2.id === specFilter) : allSpecs;
+      const program = programRows[0];
+      const { scores, allSpecs, filteredSpecs, candMap } = context;
       const candIds = scores.map((s2) => s2.candidateId);
-      const candidates = candIds.length > 0 ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candIds)) : [];
       const submissions = candIds.length > 0 ? await readDb.select().from(applicationSubmissionsTable).where(inArray(applicationSubmissionsTable.candidateId, candIds)) : [];
-      const candMap = new Map(candidates.map((c) => [c.id, c]));
       const subByCand = new Map(submissions.filter((s2) => s2.candidateId).map((s2) => [s2.candidateId, s2]));
       const unitMap = new Map(units.map((u) => [u.id, u.name]));
       const specNameMap = new Map(allSpecs.map((s2) => [s2.id, s2.name]));
-      const groups = specs.sort((a, b) => a.name.localeCompare(b.name)).map((spec) => {
-        const specCandidates = scores.filter((s2) => s2.specialityScores[spec.id] !== void 0);
+      const groups = filteredSpecs.sort((a, b) => a.name.localeCompare(b.name)).map((spec) => {
+        const specCandidates = scores.filter((s2) => {
+          if (s2.specialityScores[spec.id] === void 0) return false;
+          const vivaStatus = s2.specialityVivaStatus[spec.id] ?? "complete";
+          return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+        });
         specCandidates.sort((a, b) => {
           const pendA = a.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
           const pendB = b.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
@@ -1139244,7 +1139543,7 @@ router18.get(
             };
           })
         };
-      });
+      }).filter((g) => g.rows.length > 0 || filteredSpecs.length === 1);
       const pdfBuffer = await generateRankSheetPdf({
         programName: program?.name || "Fellowship Program",
         academicSession: program?.academicYear || "2026",
@@ -1141317,9 +1141616,9 @@ router26.post("/batches", requireAuth, requireRole("super_admin", "program_admin
       timing: String(req.body.timing || ""),
       venue: req.body.venue ? String(req.body.venue) : "SEH, Bangalore",
       programId: Number(req.body.programId),
-      mcqTotalMarks: Number(req.body.mcqTotalMarks) || 50,
-      psychometricTotalMarks: Number(req.body.psychometricTotalMarks) || 50,
-      interviewTotalMarks: Number(req.body.interviewTotalMarks) || 100,
+      mcqTotalMarks: Number(req.body.mcqTotalMarks) || 40,
+      psychometricTotalMarks: Number(req.body.psychometricTotalMarks) || 10,
+      interviewTotalMarks: Number(req.body.interviewTotalMarks) || 50,
       isMock: req.isMockMode || false
     }).returning();
     res.json(batch);
@@ -1141785,55 +1142084,105 @@ init_auth2();
 init_drizzle_orm();
 var import_nodemailer2 = __toESM(require_nodemailer(), 1);
 var router29 = (0, import_express29.Router)();
-router29.get("/settings/email", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
+var ALLOWED_SMTP_ADMIN_EMAILS = /* @__PURE__ */ new Set([
+  "prabhanjan@sankaraeye.com",
+  "saravanan@sankaraeye.com"
+]);
+function requireSmtpAccess(req, res, next) {
+  const email3 = (req.user?.email ?? "").trim().toLowerCase();
+  if (!req.user || !ALLOWED_SMTP_ADMIN_EMAILS.has(email3)) {
+    res.status(403).json({
+      error: "Access restricted: Only Prabhanjan and Saravanan can view or update SMTP settings."
+    });
+    return;
+  }
+  next();
+}
+router29.get("/settings/email", requireAuth, requireSmtpAccess, async (_req, res) => {
   const [settings] = await db.select().from(emailSettingsTable).limit(1);
   if (!settings) {
     return res.json({
-      enabled: false,
-      host: "",
-      port: "587",
-      user: "",
-      pass: "",
-      useSsl: false,
+      enabled: true,
+      host: "smtp.zoho.com",
+      port: "465",
+      user: "is.support@sankaraeye.com",
+      pass: "3fKebcsUWLWr",
+      useSsl: true,
       fromName: "Sankara Academy of Vision",
-      fromEmail: ""
+      fromEmail: "is.support@sankaraeye.com"
     });
   }
   res.json(settings);
 });
-router29.patch("/settings/email", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
-  const data = req.body;
+router29.patch("/settings/email", requireAuth, requireSmtpAccess, async (req, res) => {
+  const body = req.body ?? {};
+  const payload = {};
+  if (typeof body.enabled === "boolean") payload.enabled = body.enabled;
+  if (typeof body.host === "string") payload.host = body.host.trim();
+  if (body.port !== void 0 && body.port !== null && String(body.port).trim() !== "") {
+    const parsedPort = Number(body.port);
+    if (!Number.isFinite(parsedPort) || parsedPort <= 0) {
+      return res.status(400).json({ error: "Invalid SMTP port" });
+    }
+    payload.port = String(parsedPort);
+  }
+  if (typeof body.user === "string") payload.user = body.user.trim();
+  if (typeof body.pass === "string" && body.pass.trim().length > 0) {
+    payload.pass = body.pass.trim();
+  }
+  if (typeof body.useSsl === "boolean") payload.useSsl = body.useSsl;
+  if (typeof body.fromName === "string") payload.fromName = body.fromName.trim();
+  if (typeof body.fromEmail === "string") payload.fromEmail = body.fromEmail.trim();
+  if (typeof body.googleDocsTemplateId === "string") {
+    payload.googleDocsTemplateId = body.googleDocsTemplateId.trim();
+  }
+  if (typeof body.googleServiceAccountJson === "string") {
+    payload.googleServiceAccountJson = body.googleServiceAccountJson;
+  }
   const [existing] = await db.select().from(emailSettingsTable).limit(1);
   if (existing) {
     const [updated] = await db.update(emailSettingsTable).set({
-      ...data,
+      ...payload,
       updatedAt: /* @__PURE__ */ new Date()
     }).where(eq(emailSettingsTable.id, existing.id)).returning();
     res.json(updated);
   } else {
     const [inserted] = await db.insert(emailSettingsTable).values({
-      ...data
+      ...payload
     }).returning();
     res.json(inserted);
   }
 });
-router29.post("/settings/email/test", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
-  const { to } = req.body;
+router29.post("/settings/email/test", requireAuth, requireSmtpAccess, async (req, res) => {
+  const { to, host, port, user, pass, useSsl: useSsl2, fromName, fromEmail } = req.body ?? {};
+  if (!to || typeof to !== "string" || !to.trim()) {
+    return res.status(400).json({ error: "Recipient email is required" });
+  }
   const [settings] = await db.select().from(emailSettingsTable).limit(1);
-  if (!settings || !settings.host || !settings.user || !settings.pass) {
+  const effectiveHost = typeof host === "string" && host.trim() || settings?.host || "";
+  const effectivePort = Number(port ?? settings?.port ?? 465);
+  const effectiveUser = typeof user === "string" && user.trim() || settings?.user || "";
+  const effectivePass = typeof pass === "string" && pass.trim() || settings?.pass || "";
+  const effectiveUseSsl = typeof useSsl2 === "boolean" ? useSsl2 : settings?.useSsl ?? effectivePort === 465;
+  const effectiveFromName = typeof fromName === "string" && fromName.trim() || settings?.fromName || "Sankara Academy of Vision";
+  const effectiveFromEmail = typeof fromEmail === "string" && fromEmail.trim() || settings?.fromEmail || effectiveUser;
+  if (!effectiveHost || !effectiveUser || !effectivePass) {
     return res.status(400).json({ error: "SMTP settings not fully configured yet" });
   }
   try {
     const transporter = import_nodemailer2.default.createTransport({
-      host: settings.host,
-      port: Number(settings.port),
-      secure: settings.useSsl || Number(settings.port) === 465,
-      auth: { user: settings.user, pass: settings.pass }
+      host: effectiveHost,
+      port: effectivePort,
+      secure: effectiveUseSsl || effectivePort === 465,
+      auth: { user: effectiveUser, pass: effectivePass },
+      connectionTimeout: 15e3,
+      greetingTimeout: 15e3,
+      socketTimeout: 3e4
     });
     await transporter.verify();
     await transporter.sendMail({
-      from: `"${settings.fromName}" <${settings.fromEmail || settings.user}>`,
-      to,
+      from: `"${effectiveFromName}" <${effectiveFromEmail}>`,
+      to: to.trim(),
       subject: "Test Email from Sankara Academy",
       text: "This is a test email to verify your SMTP configuration is working correctly.",
       html: "<p>This is a test email to verify your SMTP configuration is working correctly.</p>"
@@ -1143570,6 +1143919,7 @@ async function createAllTables() {
       name TEXT NOT NULL,
       city TEXT,
       location TEXT,
+      cmo_name TEXT,
       is_mock BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -1143686,9 +1144036,9 @@ async function createAllTables() {
       timing TEXT NOT NULL,
       venue TEXT NOT NULL DEFAULT 'SEH, Bangalore',
       program_id INTEGER NOT NULL REFERENCES programs(id),
-      mcq_total_marks REAL NOT NULL DEFAULT 50,
-      psychometric_total_marks REAL NOT NULL DEFAULT 50,
-      interview_total_marks REAL NOT NULL DEFAULT 100,
+      mcq_total_marks REAL NOT NULL DEFAULT 40,
+      psychometric_total_marks REAL NOT NULL DEFAULT 10,
+      interview_total_marks REAL NOT NULL DEFAULT 50,
       is_mock BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -1144073,6 +1144423,8 @@ async function createAllTables() {
 async function synchronizeColumns() {
   logger.info("[DB-BOOTSTRAP] Synchronizing table columns (ADD COLUMN IF NOT EXISTS)...");
   const columnMigrations = [
+    // units
+    "ALTER TABLE units ADD COLUMN IF NOT EXISTS cmo_name TEXT",
     // users
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS salutation TEXT",
@@ -1144160,7 +1144512,7 @@ async function synchronizeColumns() {
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS segment TEXT",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS venue TEXT NOT NULL DEFAULT 'SEH, Bangalore'",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS program_id INTEGER NOT NULL DEFAULT 1 REFERENCES programs(id)",
-    "ALTER TABLE batches ADD COLUMN IF NOT EXISTS mcq_total_marks REAL NOT NULL DEFAULT 50",
+    "ALTER TABLE batches ADD COLUMN IF NOT EXISTS mcq_total_marks REAL NOT NULL DEFAULT 40",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS psychometric_total_marks REAL NOT NULL DEFAULT 50",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS interview_total_marks REAL NOT NULL DEFAULT 100",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
@@ -1144286,7 +1144638,7 @@ async function seedAndHealBaselineData() {
     { name: "Krishnankoil", city: "Krishnankoil", location: "Krishnankoil, Tamil Nadu" },
     { name: "Ludhiana", city: "Ludhiana", location: "Ludhiana, Punjab" },
     { name: "Panvel", city: "Panvel", location: "Panvel, Maharashtra" },
-    { name: "Shimoga", city: "Shimoga", location: "Shimoga, Karnataka" },
+    { name: "Shimoga", city: "Shimoga", location: "Harige, Sagar Road, Shimoga, Karnataka" },
     { name: "Varanasi", city: "Varanasi", location: "Varanasi, Uttar Pradesh" }
   ];
   for (const unit of baseUnits) {
@@ -1144540,6 +1144892,38 @@ async function seedAndHealBaselineData() {
   const [timeoutSetting] = await db.select().from(globalSettingsTable).where(eq(globalSettingsTable.key, "session_inactivity_timeout"));
   if (!timeoutSetting) {
     await db.insert(globalSettingsTable).values({ key: "session_inactivity_timeout", value: "30" });
+  }
+  try {
+    const emailRows = (await db.execute(sql`SELECT id, enabled, host, "user" FROM email_settings LIMIT 1`)).rows;
+    if (emailRows.length === 0) {
+      await db.execute(sql`
+        INSERT INTO email_settings (enabled, host, port, "user", pass, use_ssl, from_name, from_email)
+        VALUES (TRUE, 'smtp.zoho.com', '465', 'is.support@sankaraeye.com', '3fKebcsUWLWr', TRUE, 'Sankara Academy of Vision', 'is.support@sankaraeye.com')
+      `);
+      logger.info("[DB-BOOTSTRAP] Seeded institutional Zoho SMTP email_settings (is.support@sankaraeye.com).");
+    } else {
+      const existingEmail = emailRows[0];
+      const existingHost = String(existingEmail?.host || "").trim();
+      const existingUser = String(existingEmail?.user || "").trim();
+      if (!existingHost || !existingUser || existingUser.includes("your-email")) {
+        await db.execute(sql`
+          UPDATE email_settings
+          SET enabled = TRUE,
+              host = 'smtp.zoho.com',
+              port = '465',
+              "user" = 'is.support@sankaraeye.com',
+              pass = '3fKebcsUWLWr',
+              use_ssl = TRUE,
+              from_name = 'Sankara Academy of Vision',
+              from_email = 'is.support@sankaraeye.com',
+              updated_at = NOW()
+          WHERE id = ${existingEmail.id}
+        `);
+        logger.info("[DB-BOOTSTRAP] Synchronized Zoho SMTP credentials (smtp.zoho.com:465 SSL).");
+      }
+    }
+  } catch (err) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Notice on Zoho SMTP email_settings seed");
   }
   try {
     const existingCands = await db.select().from(candidatesTable);

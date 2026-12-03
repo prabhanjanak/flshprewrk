@@ -16,13 +16,14 @@ import {
   LayoutGrid, Plus, Settings, Users, ArrowRight, CheckCircle2,
   Clock, DoorOpen, UserCheck, X, FileText, Loader2,
   GripVertical, ExternalLink, ShieldAlert,
-  AlertTriangle, HelpCircle, Grid3x3, Sparkles, Calendar
+  AlertTriangle, HelpCircle, Grid3x3, Sparkles, Calendar, Award
 } from "lucide-react";
 import { useToast } from "../hooks/use-toast";
 import { getCleanObjectPath } from "../lib/utils";
 import { CandidateExamDialog } from "../components/CandidateExamDialog";
 import { SeatMatrixModal } from "../components/SeatMatrixModal";
 import { McqMarksTab } from "../components/McqMarksTab";
+import { MarksBreakdownTab } from "../components/MarksBreakdownTab";
 
 interface DoctorRow {
   doctorId: number; doctorName: string; doctorEmail: string;
@@ -478,7 +479,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                         <div className="flex items-center justify-end gap-2">
                           <Button
                             size="sm"
-                            className={`font-bold text-xs gap-1.5 rounded-xl h-9 px-3.5 shadow-sm text-white ${
+                            className={`font-bold text-xs gap-1.5 rounded-xl min-h-[44px] px-4 shadow-sm text-white ${
                               a.existingScore
                                 ? "bg-indigo-600 hover:bg-indigo-700"
                                 : "bg-orange-600 hover:bg-orange-700"
@@ -543,23 +544,72 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                     <p className="text-[11px] font-semibold mt-1">{subText}</p>
                   </DialogHeader>
                   <div className="p-6 space-y-5">
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">Score (Max {maxVal})</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={maxVal}
-                        step="0.5"
-                        value={score}
-                        onChange={(e) => {
-                          const v = Number(e.target.value);
-                          if (v > maxVal) setScore(String(maxVal));
-                          else if (v < 0) setScore("0");
-                          else setScore(e.target.value);
-                        }}
-                        placeholder={`Enter score 0–{maxVal}...`}
-                        className="h-12 border-2 rounded-xl font-bold font-mono text-lg text-center"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        {[-1, -0.5].map((delta) => (
+                          <Button
+                            key={delta}
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                              const cur = parseFloat(score);
+                              const next = Math.max(0, Math.min(maxVal, Math.round(((Number.isFinite(cur) ? cur : 0) + delta) * 10) / 10));
+                              setScore(Number.isInteger(next) ? String(next) : next.toFixed(1));
+                            }}
+                            className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm"
+                          >
+                            {delta}
+                          </Button>
+                        ))}
+                        <Input
+                          type="number"
+                          inputMode="decimal"
+                          min={0}
+                          max={maxVal}
+                          step="0.5"
+                          value={score}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (v > maxVal) setScore(String(maxVal));
+                            else if (v < 0) setScore("0");
+                            else setScore(e.target.value);
+                          }}
+                          placeholder={`0–${maxVal}`}
+                          className="h-14 border-2 rounded-xl font-black font-mono text-2xl text-center flex-1"
+                        />
+                        {[0.5, 1].map((delta) => (
+                          <Button
+                            key={delta}
+                            type="button"
+                            variant="outline"
+                            onClick={() => {
+                              const cur = parseFloat(score);
+                              const next = Math.max(0, Math.min(maxVal, Math.round(((Number.isFinite(cur) ? cur : 0) + delta) * 10) / 10));
+                              setScore(Number.isInteger(next) ? String(next) : next.toFixed(1));
+                            }}
+                            className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm"
+                          >
+                            +{delta}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-5 gap-1.5 pt-1">
+                        {(isMindMatterDoctor ? [6, 7, 8, 9, 10] : [30, 35, 40, 45, 50]).map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setScore(String(preset))}
+                            className={`min-h-[42px] rounded-xl font-mono text-xs font-black border transition-all ${
+                              score === String(preset)
+                                ? `${headerBg} text-white border-transparent`
+                                : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="space-y-2">
                       <Label className="text-[10px] font-black uppercase text-slate-500 tracking-wider">Remarks (Optional)</Label>
@@ -572,13 +622,13 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                     </div>
                   </div>
                   <DialogFooter className="px-6 pb-6 gap-2">
-                    <Button variant="outline" onClick={() => { setScoreOpen(null); setScore(""); setRemarks(""); }} className="rounded-xl flex-1 h-11">
+                    <Button variant="outline" onClick={() => { setScoreOpen(null); setScore(""); setRemarks(""); }} className="rounded-xl flex-1 min-h-[48px]">
                       Cancel
                     </Button>
                     <Button
                       disabled={score === "" || submitScore.isPending}
                       onClick={() => scoreOpen && submitScore.mutate({ candidateId: scoreOpen.candidateId, score: Number(score), remarks })}
-                      className={`rounded-xl flex-1 h-11 ${saveBtnBg} text-white font-black gap-1.5`}
+                      className={`rounded-xl flex-1 min-h-[48px] ${saveBtnBg} text-white font-black gap-1.5`}
                     >
                       {submitScore.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Star className="h-4 w-4" />}
                       Save Score
@@ -783,11 +833,28 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
 
                       {myStatus?.marksEntryEnabled ? (
                         <>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {[-1, -0.5].map((delta) => (
+                              <Button
+                                key={delta}
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                  const cur = parseFloat(score);
+                                  const next = Math.max(0, Math.min(maxVal, Math.round(((Number.isFinite(cur) ? cur : 0) + delta) * 10) / 10));
+                                  setScore(Number.isInteger(next) ? String(next) : next.toFixed(1));
+                                }}
+                                className="min-h-[48px] min-w-[46px] px-2 rounded-xl font-black text-xs bg-white"
+                              >
+                                {delta}
+                              </Button>
+                            ))}
                             <Input
                               type="number"
+                              inputMode="decimal"
                               min={0}
                               max={maxVal}
+                              step="0.5"
                               value={score}
                               onChange={(e) => {
                                 const v = Number(e.target.value);
@@ -795,18 +862,49 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                                 else if (v < 0) setScore("0");
                                 else setScore(e.target.value);
                               }}
-                              placeholder={`0 – ${maxVal}`}
-                              className={`h-11 border-2 ${inputBorder} rounded-xl font-black font-mono text-xl text-center flex-1`}
+                              placeholder={`0–${maxVal}`}
+                              className={`h-14 border-2 ${inputBorder} rounded-xl font-black font-mono text-2xl text-center flex-1 min-w-[80px]`}
                             />
-                            <Button
-                              disabled={score === "" || submitScore.isPending}
-                              onClick={() => dossierOpen && submitScore.mutate({ candidateId: dossierOpen.candidateId, score: Number(score), remarks })}
-                              className={`h-11 px-5 ${saveBtnBg} text-white font-black rounded-xl gap-1.5 shrink-0`}
-                            >
-                              {submitScore.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Star className="h-4 w-4" />}
-                              Save
-                            </Button>
+                            {[0.5, 1].map((delta) => (
+                              <Button
+                                key={delta}
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                  const cur = parseFloat(score);
+                                  const next = Math.max(0, Math.min(maxVal, Math.round(((Number.isFinite(cur) ? cur : 0) + delta) * 10) / 10));
+                                  setScore(Number.isInteger(next) ? String(next) : next.toFixed(1));
+                                }}
+                                className="min-h-[48px] min-w-[46px] px-2 rounded-xl font-black text-xs bg-white"
+                              >
+                                +{delta}
+                              </Button>
+                            ))}
                           </div>
+                          <div className="grid grid-cols-5 gap-1.5">
+                            {(isMindMatterDoctor ? [6, 7, 8, 9, 10] : [30, 35, 40, 45, 50]).map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => setScore(String(preset))}
+                                className={`min-h-[42px] rounded-xl font-mono text-xs font-black border transition-all ${
+                                  score === String(preset)
+                                    ? `${saveBtnBg} text-white border-transparent`
+                                    : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                                }`}
+                              >
+                                {preset}
+                              </button>
+                            ))}
+                          </div>
+                          <Button
+                            disabled={score === "" || submitScore.isPending}
+                            onClick={() => dossierOpen && submitScore.mutate({ candidateId: dossierOpen.candidateId, score: Number(score), remarks })}
+                            className={`w-full min-h-[48px] ${saveBtnBg} text-white font-black rounded-xl gap-1.5`}
+                          >
+                            {submitScore.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Star className="h-4 w-4" />}
+                            Save Score
+                          </Button>
                           <textarea
                             value={remarks}
                             onChange={(e) => setRemarks(e.target.value)}
@@ -867,7 +965,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
 /* ─── Admin / CEC View ─── */
 function AdminView({ toast, qc, isCEC }: { toast: ReturnType<typeof import("../hooks/use-toast").useToast>["toast"]; qc: ReturnType<typeof useQueryClient>; isCEC: boolean }) {
   const { activeProgram, activeProgramId } = useProgram();
-  const [activeTab, setActiveTab] = useState<"panels" | "live" | "mcq" | "scores" | "marksheet">("panels");
+  const [activeTab, setActiveTab] = useState<"panels" | "live" | "mcq" | "marks" | "scores" | "marksheet">("panels");
   const [assignDoctorId, setAssignDoctorId] = useState<number | null>(null);
   const [assignCandidateId, setAssignCandidateId] = useState("");
   const [assignScheduled, setAssignScheduled] = useState("");
@@ -1003,6 +1101,7 @@ function AdminView({ toast, qc, isCEC }: { toast: ReturnType<typeof import("../h
     { key: "panels" as const, label: "Interview Stations", icon: LayoutGrid },
     { key: "live" as const, label: "Live Queue", icon: Activity },
     { key: "mcq" as const, label: "MCQ Marks Entry", icon: Sparkles },
+    { key: "marks" as const, label: "Marks", icon: Award },
     { key: "marksheet" as const, label: "Mark Sheet", icon: FileText },
     { key: "scores" as const, label: `Scores (${scores.length})`, icon: Star },
   ];
@@ -1045,6 +1144,11 @@ function AdminView({ toast, qc, isCEC }: { toast: ReturnType<typeof import("../h
       {/* ── MCQ MARKS ENTRY ── */}
       {activeTab === "mcq" && (
         <McqMarksTab toast={toast} qc={qc} candidates={candidates} specialities={specialities} />
+      )}
+
+      {/* ── MARKS (SPECIALITY & SEPARATE COLUMNS) ── */}
+      {activeTab === "marks" && (
+        <MarksBreakdownTab toast={toast} candidates={candidates} specialities={specialities} scores={scores} panels={panels} />
       )}
 
       {/* ── LIVE STATUS ── */}
@@ -2677,7 +2781,8 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
             <div className="bg-slate-50/50 rounded-xl p-3.5 border border-slate-100 flex items-center justify-between">
               <div>
                 <p className="text-[10px] font-black text-slate-450 uppercase tracking-widest leading-none mb-1">Max Aggregate Ceiling</p>
-                <p className="text-lg font-black text-indigo-600">110 Total Marks</p>
+                <p className="text-lg font-black text-indigo-600">100 Total Marks</p>
+                <p className="text-[10px] text-slate-500 font-semibold">MCQ 40 + Viva 50 + Mind Matters 10</p>
               </div>
               <Star className="h-5 w-5 text-indigo-500" />
             </div>
@@ -2713,10 +2818,10 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                   <tr className="border-b border-slate-100 bg-slate-50/40 text-slate-455 text-[10px] font-black uppercase tracking-widest">
                     <th className="text-left px-6 py-3.5 font-black">Candidate</th>
                     <th className="text-center px-4 py-3.5 font-black w-24">Code</th>
-                    <th className="text-right px-4 py-3.5 font-black w-28">MCQ (Max 50)</th>
+                    <th className="text-right px-4 py-3.5 font-black w-28">MCQ (Max 40)</th>
                     <th className="text-right px-4 py-3.5 font-black w-36">VIVA (Max 50)</th>
                     <th className="text-right px-4 py-3.5 font-black w-36">Mind Matter (Max 10)</th>
-                    <th className="text-right px-6 py-3.5 font-black w-32">Total (Max 110)</th>
+                    <th className="text-right px-6 py-3.5 font-black w-32">Total (Max 100)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700 font-semibold animate-in fade-in duration-300">
@@ -2815,7 +2920,7 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                           <td className="px-4 py-4 text-right">
                             <EditableCell
                               value={mcqScore}
-                              max={50}
+                              max={40}
                               canEdit={canEdit}
                               onSave={async (val) => {
                                 await updateScoreMutation.mutateAsync({ candidateId: c.id, mcqScore: val });

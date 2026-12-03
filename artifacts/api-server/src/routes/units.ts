@@ -22,6 +22,7 @@ router.get("/units", requireAuth, async (_req, res) => {
     name: u.name,
     city: u.city,
     location: u.location,
+    cmoName: u.cmoName ?? null,
     candidateCount: counts.get(u.id) ?? 0,
     staffCount: staffCounts.get(u.id) ?? 0,
   })));
@@ -41,6 +42,7 @@ router.get("/units/:id", requireAuth, async (req, res) => {
     name: unit.name,
     city: unit.city,
     location: unit.location,
+    cmoName: unit.cmoName ?? null,
     staff: staff.map((u) => ({
       id: u.id,
       fullName: u.fullName,
@@ -71,20 +73,21 @@ router.get("/units/:id", requireAuth, async (req, res) => {
 });
 
 router.post("/units", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
-  const { name, city, location } = req.body as { name: string; city?: string; location?: string };
+  const { name, city, location, cmoName } = req.body as { name: string; city?: string; location?: string; cmoName?: string };
   if (!name) { res.status(400).json({ error: "name required" }); return; }
-  const [u] = await db.insert(unitsTable).values({ name, city: city ?? null, location: location ?? null }).returning();
+  const [u] = await db.insert(unitsTable).values({ name, city: city ?? null, location: location ?? null, cmoName: cmoName ?? null }).returning();
   if (!u) { res.status(500).json({ error: "Failed" }); return; }
-  res.json({ id: u.id, name: u.name, city: u.city, location: u.location, candidateCount: 0, staffCount: 0 });
+  res.json({ id: u.id, name: u.name, city: u.city, location: u.location, cmoName: u.cmoName ?? null, candidateCount: 0, staffCount: 0 });
 });
 
 router.patch("/units/:id", requireAuth, requireRole("super_admin", "program_admin"), async (req, res) => {
   const id = Number(req.params.id);
-  const { name, city, location } = req.body as { name?: string; city?: string; location?: string };
+  const { name, city, location, cmoName } = req.body as { name?: string; city?: string; location?: string; cmoName?: string | null };
   const update: Record<string, unknown> = {};
   if (name !== undefined) update["name"] = name;
   if (city !== undefined) update["city"] = city;
   if (location !== undefined) update["location"] = location;
+  if (cmoName !== undefined) update["cmoName"] = cmoName;
   const [u] = await db.update(unitsTable).set(update).where(eq(unitsTable.id, id)).returning();
   if (!u) { res.status(404).json({ error: "Not found" }); return; }
   res.json(u);

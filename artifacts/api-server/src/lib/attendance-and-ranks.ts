@@ -171,7 +171,7 @@ export async function generateAttendanceSheetPdf(options: {
       { label: "Candidate Name", w: 150, align: "left" as const },
       { label: "Qualification & College", w: 110, align: "left" as const },
       { label: "Mobile & Email", w: 118, align: "left" as const },
-      { label: "MCQ (/50)", w: 54, align: "center" as const },
+      { label: "MCQ (/40)", w: 54, align: "center" as const },
       { label: "Mind Matter", w: 54, align: "center" as const },
       { label: "Candidate Signature", w: 112, align: "center" as const },
       { label: "Remarks / Panel", w: 71.8, align: "left" as const },
@@ -353,7 +353,7 @@ export async function generateAttendanceSheetPdf(options: {
 
         // 6. MCQ Score / Present box
         doc.font("Helvetica-Bold").fontSize(8).fillColor("#1E293B");
-        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/50` : "[  ] P";
+        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/40` : "[  ] P";
         doc.text(mcqText, cx + 2, curY + 11, { width: cols[5]!.w - 4, align: "center" });
         cx += cols[5]!.w;
 
@@ -410,7 +410,7 @@ export function generateAttendanceSheetExcel(options: {
         "Email": r.email,
         "PG Qualification": r.qualification || "—",
         "Medical College": r.college || "—",
-        "MCQ Marks (/50)": r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
+        "MCQ Marks (/40)": r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
         "Mind Matter (/10)": r.psychometricScore != null ? Number(r.psychometricScore.toFixed(1)) : "Pending",
         "Doctor Viva (/50)": r.vivaScore != null ? Number(r.vivaScore.toFixed(1)) : "Pending",
         "Attendance Status": "",
@@ -476,10 +476,10 @@ export async function generateRankSheetPdf(options: {
       { label: "Code", w: 78, align: "left" as const },
       { label: "Candidate Name", w: 165, align: "left" as const },
       { label: "PG Qualification", w: 125, align: "left" as const },
-      { label: "MCQ (/50)", w: 62, align: "center" as const },
+      { label: "MCQ (/40)", w: 62, align: "center" as const },
       { label: "Mind Matter (/10)", w: 72, align: "center" as const },
       { label: "Doctor Viva (/50)", w: 72, align: "center" as const },
-      { label: "Total (/110)", w: 68, align: "center" as const },
+      { label: "Total (/100)", w: 68, align: "center" as const },
       { label: "Status / Unit", w: 101.8, align: "left" as const },
     ];
 
@@ -508,7 +508,7 @@ export async function generateRankSheetPdf(options: {
         .fontSize(8)
         .fillColor("#334155")
         .text(
-          "Total Formula: MCQ (Max 50) + Mind Matter (Max 10) + Doctor Interview Viva (Max 50) = 110 Marks        |        Controller of Examinations: ______________________",
+          "Total Formula: MCQ (Max 40, no negative marking) + Mind Matter (Max 10) + Doctor Interview Viva (Max 50) = 100 Marks        |        Controller of Examinations: ______________________",
           left,
           fy + 10,
           { width: pageWidth }
@@ -537,7 +537,7 @@ export async function generateRankSheetPdf(options: {
         "OFFICIAL FELLOWSHIP MERIT RANK SHEET",
         `${options.programName}${options.academicSession ? ` (${options.academicSession})` : ""}`,
         `SPECIALITY MERIT LIST: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
-        `Total Candidates: ${group.rows.length}   |   Max Marks: 110`,
+        `Total Candidates: ${group.rows.length}   |   Max Marks: 100`,
         "#1E40AF"
       );
       curY = drawTableHeader(curY);

@@ -20,6 +20,8 @@ import ExamDashboardPage from "./pages/ExamDashboardPage";
 import ProgramsPage from "./pages/ProgramsPage";
 import UsersPage from "./pages/UsersPage";
 import InterviewsPage, { DoctorPortalView } from "./pages/InterviewsPage";
+import McqMarksPage from "./pages/McqMarksPage";
+import MarksPage from "./pages/MarksPage";
 import RankingsPage from "./pages/RankingsPage";
 import ProfilePage from "./pages/ProfilePage";
 import ResultsPage from "./pages/ResultsPage";
@@ -36,6 +38,7 @@ import LettersPage from "./pages/LettersPage";
 import VerifyLorPage from "./pages/VerifyLorPage";
 import ActiveSessionsPage from "./pages/ActiveSessionsPage";
 import { SessionWarningBanner } from "./components/SessionWarningBanner";
+import { canManageSmtpSettings } from "./lib/utils";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -135,6 +138,8 @@ function AppRouter() {
             <Route path="/exams" component={ExamsPage} />
             <Route path="/exams/:id" component={ExamDashboardPage} />
             <Route path="/interviews" component={InterviewsPage} />
+            <Route path="/mcq-marks" component={McqMarksPage} />
+            <Route path="/marks" component={MarksPage} />
             <Route path="/doctor" component={DoctorSuperView} />
             <Route path="/rankings" component={RankingsPage} />
             <Route path="/application-forms" component={ApplicationFormsPage} />
@@ -145,7 +150,9 @@ function AppRouter() {
             <Route path="/payments" component={PaymentsPage} />
             <Route path="/batches" component={BatchesPage} />
             <Route path="/reports" component={ReportsPage} />
-            <Route path="/email-settings" component={EmailSettingsPage} />
+            {canManageSmtpSettings(user) && (
+              <Route path="/email-settings" component={EmailSettingsPage} />
+            )}
             <Route path="/profile" component={ProfilePage} />
             <Route path="/letters" component={LettersPage} />
             <Route path="/results" component={ResultsPage} />

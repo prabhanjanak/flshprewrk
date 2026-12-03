@@ -84,6 +84,137 @@ function buildStyledSheet(rows: Record<string, any>[], headerColorHex: string = 
   return ws;
 }
 
+interface RankingFilterParams {
+  specFilter?: number;
+  segmentFilter?: string;
+  examFilter?: number;
+  vivaStatusFilter?: string;
+  statusFilter?: string;
+  searchQuery?: string;
+}
+
+function parseRankingFilters(query: Record<string, any>): RankingFilterParams {
+  const parseNum = (key: string) => {
+    const val = query[key];
+    if (!val || val === "all") return undefined;
+    const num = Number(val);
+    return Number.isFinite(num) && num > 0 ? num : undefined;
+  };
+  const parseStr = (key: string) => {
+    const val = query[key];
+    if (!val || val === "all") return undefined;
+    const s = String(val).trim();
+    return s.length > 0 ? s : undefined;
+  };
+  return {
+    specFilter: parseNum("specialityId"),
+    segmentFilter: parseStr("segment"),
+    examFilter: parseNum("examId"),
+    vivaStatusFilter: parseStr("vivaStatus"),
+    statusFilter: parseStr("status"),
+    searchQuery: parseStr("q"),
+  };
+}
+
+function matchesVivaStatusFilter(
+  vivaStatus: "complete" | "pending" | "override",
+  filter?: string
+): boolean {
+  if (!filter) return true;
+  if (filter === "evaluated") return vivaStatus === "complete" || vivaStatus === "override";
+  return vivaStatus === filter;
+}
+
+function matchesAdmissionStatusFilter(candStatus: string | null | undefined, filter?: string): boolean {
+  if (!filter) return true;
+  const normalized = (candStatus || "pending").toLowerCase();
+  if (filter.toLowerCase() === "allocated") {
+    return normalized === "allocated" || normalized === "accepted" || normalized === "upgraded";
+  }
+  return normalized === filter.toLowerCase();
+}
+
+function matchesSearchFilter(
+  score: { fullName: string; candidateCode: string },
+  cand: { email?: string | null; phone?: string | null } | undefined,
+  q?: string
+): boolean {
+  if (!q) return true;
+  const needle = q.toLowerCase();
+  return (
+    score.fullName.toLowerCase().includes(needle) ||
+    score.candidateCode.toLowerCase().includes(needle) ||
+    (cand?.email || "").toLowerCase().includes(needle) ||
+    (cand?.phone || "").toLowerCase().includes(needle)
+  );
+}
+
+async function loadFilteredRankingContext(
+  programId: number,
+  isMock: boolean,
+  filters: RankingFilterParams
+) {
+  let scores = await computeScoresForProgram(programId, isMock);
+
+  if (filters.examFilter) {
+    const { examAttemptsTable, candidateExamAssignmentsTable } = await import("@workspace/db");
+    const [examAttempts, examAssignments] = await Promise.all([
+      readDb.select().from(examAttemptsTable).where(eq(examAttemptsTable.examId, filters.examFilter)),
+      readDb.select().from(candidateExamAssignmentsTable).where(eq(candidateExamAssignmentsTable.examId, filters.examFilter)),
+    ]);
+    const examCandIds = new Set([
+      ...examAttempts.map((a) => a.candidateId),
+      ...examAssignments.map((a) => a.candidateId),
+    ]);
+    scores = scores.filter((s) => examCandIds.has(s.candidateId));
+  }
+
+  const allSpecs = await readDb
+    .select()
+    .from(specialitiesTable)
+    .where(eq(specialitiesTable.programId, programId));
+
+  const candidateIds = scores.map((s) => s.candidateId);
+  const candidates =
+    candidateIds.length > 0
+      ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candidateIds))
+      : [];
+  const candMap = new Map(candidates.map((c) => [c.id, c]));
+
+  if (filters.specFilter) {
+    scores = scores.filter((s) => s.specialityScores[filters.specFilter!] !== undefined);
+  }
+
+  if (filters.segmentFilter) {
+    scores = scores.filter((s) =>
+      s.preferenceSpecIds.some((id) => {
+        const spec = allSpecs.find((sp) => sp.id === id);
+        return spec ? getSpecialitySegment(spec.name) === filters.segmentFilter : false;
+      })
+    );
+  }
+
+  if (filters.statusFilter) {
+    scores = scores.filter((s) =>
+      matchesAdmissionStatusFilter(candMap.get(s.candidateId)?.status, filters.statusFilter)
+    );
+  }
+
+  if (filters.searchQuery) {
+    scores = scores.filter((s) =>
+      matchesSearchFilter(s, candMap.get(s.candidateId), filters.searchQuery)
+    );
+  }
+
+  const filteredSpecs = allSpecs.filter((spec) => {
+    if (filters.specFilter && spec.id !== filters.specFilter) return false;
+    if (filters.segmentFilter && getSpecialitySegment(spec.name) !== filters.segmentFilter) return false;
+    return true;
+  });
+
+  return { scores, allSpecs, filteredSpecs, candidates, candMap };
+}
+
 // GET /rankings — get ranked candidates list
 router.get(
   "/rankings",
@@ -94,62 +225,40 @@ router.get(
     if (!programId) { res.status(400).json({ error: "programId required" }); return; }
 
     try {
-      const specFilter = req.query["specialityId"] ? Number(req.query["specialityId"]) : undefined;
-      const segmentFilter = req.query["segment"] ? String(req.query["segment"]) : undefined;
-      const examFilter = req.query["examId"] ? Number(req.query["examId"]) : undefined;
+      const filters = parseRankingFilters(req.query as Record<string, any>);
+      const { scores, allSpecs, candidates } = await loadFilteredRankingContext(
+        programId,
+        Boolean((req as any).isMockMode),
+        filters
+      );
 
-      const scores = await computeScoresForProgram(programId, Boolean((req as any).isMockMode));
-      const specs = await readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId));
-      
-      let filteredScores = scores;
+      const unitIds = [...new Set(candidates.map((c) => c.unitId).filter(Boolean))] as number[];
+      const units =
+        unitIds.length > 0
+          ? await readDb.select().from(unitsTable).where(inArray(unitsTable.id, unitIds))
+          : [];
 
-      // Filter by exam if requested
-      if (examFilter) {
-        const { examAttemptsTable, candidateExamAssignmentsTable } = await import("@workspace/db");
-        const examAttempts = await readDb.select().from(examAttemptsTable).where(eq(examAttemptsTable.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable).where(eq(candidateExamAssignmentsTable.examId, examFilter));
-        const examCandIds = new Set([
-          ...examAttempts.map(a => a.candidateId),
-          ...examAssignments.map(a => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          filteredScores = filteredScores.filter(s => examCandIds.has(s.candidateId));
-        }
-      }
+      const filteredScores = filters.vivaStatusFilter
+        ? scores.filter((s) => {
+            const targetSpecId = filters.specFilter || s.preferenceSpecIds[0];
+            const vivaStatus = targetSpecId ? (s.specialityVivaStatus[targetSpecId] ?? "complete") : "complete";
+            return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+          })
+        : scores;
 
-      const candidateIds = filteredScores.map(s => s.candidateId);
-      const candidates = candidateIds.length > 0 
-        ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candidateIds))
-        : [];
-      const unitIds = [...new Set(candidates.map(c => c.unitId).filter(Boolean))] as number[];
-      const units = unitIds.length > 0 
-        ? await readDb.select().from(unitsTable).where(inArray(unitsTable.id, unitIds))
-        : [];
-
-      // Filter by speciality if requested
-      if (specFilter) {
-        filteredScores = filteredScores.filter(s => s.specialityScores[specFilter] !== undefined);
-      }
-
-      // Filter by segment if requested
-      if (segmentFilter) {
-        filteredScores = filteredScores.filter(s => {
-          return s.preferenceSpecIds.some(id => {
-            const spec = specs.find(sp => sp.id === id);
-            return spec ? getSpecialitySegment(spec.name) === segmentFilter : false;
-          });
-        });
-      }
       res.json(filteredScores.map((s) => {
-        const topSpecId = specFilter || s.preferenceSpecIds[0];
-        const topSpec = topSpecId ? specs.find((x) => x.id === topSpecId) : null;
-        
+        const topSpecId = filters.specFilter || s.preferenceSpecIds[0];
+        const topSpec = topSpecId ? allSpecs.find((x) => x.id === topSpecId) : null;
+
         const cand = candidates.find((c) => c.id === s.candidateId);
         const unit = cand?.unitId ? units.find((u) => u.id === cand.unitId) : null;
 
-        const vivaStatus = specFilter ? (s.specialityVivaStatus[specFilter] ?? "complete") : (topSpecId ? (s.specialityVivaStatus[topSpecId] ?? "complete") : "complete");
-        const enabledDoctorCount = specFilter ? (s.specialityEnabledDoctorCount[specFilter] ?? 0) : (topSpecId ? (s.specialityEnabledDoctorCount[topSpecId] ?? 0) : 0);
-
+        const vivaStatus = filters.specFilter
+          ? (s.specialityVivaStatus[filters.specFilter] ?? "complete")
+          : (topSpecId ? (s.specialityVivaStatus[topSpecId] ?? "complete") : "complete");
+        const enabledDoctorCount = filters.specFilter
+          ? (s.specialityEnabledDoctorCount[filters.specFilter] ?? 0)
+          : (topSpecId ? (s.specialityEnabledDoctorCount[topSpecId] ?? 0) : 0);
 
         return {
           candidateId: s.candidateId,
@@ -157,15 +266,15 @@ router.get(
           fullName: s.fullName,
           mcqScore: s.mcqScore,
           psychometricScore: s.psychometricScore,
-          interviewScore: specFilter ? (s.specialityInterviewScores[specFilter] ?? 0) : s.interviewScore,
-          totalScore: specFilter ? (s.specialityScores[specFilter] ?? 0) : s.totalScore,
-          rank: specFilter ? (s.specialityRanks[specFilter] ?? null) : null,
+          interviewScore: filters.specFilter ? (s.specialityInterviewScores[filters.specFilter] ?? 0) : s.interviewScore,
+          totalScore: filters.specFilter ? (s.specialityScores[filters.specFilter] ?? 0) : s.totalScore,
+          rank: filters.specFilter ? (s.specialityRanks[filters.specFilter] ?? null) : null,
           specialityRank: topSpecId ? (s.specialityRanks[topSpecId] ?? null) : null,
           segmentRank: null,
           topPreference: topSpec?.name ?? null,
-          appliedSpecialityNames: s.preferenceSpecIds.map(id => specs.find(sp => sp.id === id)?.name).filter(Boolean),
+          appliedSpecialityNames: s.preferenceSpecIds.map((id) => allSpecs.find((sp) => sp.id === id)?.name).filter(Boolean),
           specialityBreakdown: s.preferenceSpecIds.map((id) => {
-            const sp = specs.find((x) => x.id === id);
+            const sp = allSpecs.find((x) => x.id === id);
             return {
               specialityId: id,
               specialityName: sp?.name ?? "",
@@ -203,46 +312,31 @@ router.get(
     if (!programId) { res.status(400).json({ error: "programId required" }); return; }
 
     try {
-      const specFilter = req.query["specialityId"] && req.query["specialityId"] !== "all"
-        ? Number(req.query["specialityId"])
-        : undefined;
-      const examFilter = req.query["examId"] && req.query["examId"] !== "all"
-        ? Number(req.query["examId"])
-        : undefined;
+      const filters = parseRankingFilters(req.query as Record<string, any>);
+      const { scores, allSpecs, filteredSpecs, candMap } = await loadFilteredRankingContext(
+        programId,
+        Boolean((req as any).isMockMode),
+        filters
+      );
 
-      let scores = await computeScoresForProgram(programId, Boolean((req as any).isMockMode));
-      if (examFilter && !isNaN(examFilter)) {
-        const { examAttemptsTable, candidateExamAssignmentsTable } = await import("@workspace/db");
-        const examAttempts = await readDb.select().from(examAttemptsTable).where(eq(examAttemptsTable.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable).where(eq(candidateExamAssignmentsTable.examId, examFilter));
-        const examCandIds = new Set([
-          ...examAttempts.map(a => a.candidateId),
-          ...examAssignments.map(a => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          scores = scores.filter(s => examCandIds.has(s.candidateId));
-        }
-      }
-
-      const allSpecs = await readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId));
-      const specs = specFilter && !isNaN(specFilter) ? allSpecs.filter(s => s.id === specFilter) : allSpecs;
-
-      const candIds = scores.map(s => s.candidateId);
-      const candidates = candIds.length > 0
-        ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candIds))
-        : [];
       const units = await readDb.select().from(unitsTable);
-      const unitMap = new Map(units.map(u => [u.id, u.name]));
-      const candMap = new Map(candidates.map(c => [c.id, c]));
-      const specNameMap = new Map(allSpecs.map(s => [s.id, s.name]));
+      const unitMap = new Map(units.map((u) => [u.id, u.name]));
+      const specNameMap = new Map(allSpecs.map((s) => [s.id, s.name]));
 
       const wb = XLSX.utils.book_new();
       const consolidatedRows: Record<string, any>[] = [];
+      const hasAnyNarrowingFilter = Boolean(
+        filters.vivaStatusFilter || filters.statusFilter || filters.searchQuery || filters.examFilter
+      );
 
       // Generate separate rank sheets for each specialization
-      for (const spec of specs) {
-        const specCandidates = scores.filter(s => s.specialityScores[spec.id] !== undefined);
-        
+      for (const spec of filteredSpecs) {
+        const specCandidates = scores.filter((s) => {
+          if (s.specialityScores[spec.id] === undefined) return false;
+          const vivaStatus = s.specialityVivaStatus[spec.id] ?? "complete";
+          return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+        });
+
         // Sort graded candidates first by rank/total DESC, then pending viva candidates
         specCandidates.sort((a, b) => {
           const pendA = a.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
@@ -254,6 +348,10 @@ router.get(
           return (a.specialityRanks[spec.id] ?? 9999) - (b.specialityRanks[spec.id] ?? 9999);
         });
 
+        if (specCandidates.length === 0 && hasAnyNarrowingFilter && filteredSpecs.length > 1) {
+          continue;
+        }
+
         const specRows = specCandidates.map((s) => {
           const isPending = s.specialityVivaStatus[spec.id] === "pending";
           const rank = isPending ? "Pending" : (s.specialityRanks[spec.id] ?? "Pending");
@@ -261,8 +359,8 @@ router.get(
           const intScore = s.specialityInterviewScores[spec.id] ?? 0;
           const cand = candMap.get(s.candidateId);
           const otherSpecs = s.preferenceSpecIds
-            .filter(id => id !== spec.id)
-            .map(id => specNameMap.get(id))
+            .filter((id) => id !== spec.id)
+            .map((id) => specNameMap.get(id))
             .filter(Boolean)
             .join(", ");
 
@@ -272,10 +370,10 @@ router.get(
             "Student Name": s.fullName,
             "Speciality": spec.name,
             "Other Applied Specialities": otherSpecs || "—",
-            "MCQ (/50)": Number(s.mcqScore.toFixed(1)),
+            "MCQ (/40)": Number(s.mcqScore.toFixed(1)),
             "Mind Matters (/10)": Number(s.psychometricScore.toFixed(1)),
             "Doctor Viva (/50)": isPending ? "Pending" : Number(intScore.toFixed(1)),
-            "Total (/110)": Number(totalScore.toFixed(2)),
+            "Total (/100)": Number(totalScore.toFixed(2)),
             "Status": cand?.status || "approved",
             "Allocated Unit": cand?.unitId ? (unitMap.get(cand.unitId) || "—") : "—",
           };
@@ -284,17 +382,25 @@ router.get(
         });
 
         const sheetName = spec.name.replace(/[\\/?*\[\]:]/g, "").substring(0, 30);
-        const wsSpec = buildStyledSheet(specRows, "0B4A8F");
+        const wsSpec = buildStyledSheet(
+          specRows.length > 0 ? specRows : [{ "Message": "No candidates matched the active filters" }],
+          "0B4A8F"
+        );
         XLSX.utils.book_append_sheet(wb, wsSpec, sheetName);
       }
 
-      if (!specFilter && consolidatedRows.length > 0) {
+      if (!filters.specFilter && consolidatedRows.length > 0) {
         const wsAll = buildStyledSheet(consolidatedRows, "1E293B");
         XLSX.utils.book_append_sheet(wb, wsAll, "Consolidated Merit List");
       }
 
+      if (wb.SheetNames.length === 0) {
+        const wsEmpty = buildStyledSheet([{ "Message": "No candidates matched the active filters" }], "0B4A8F");
+        XLSX.utils.book_append_sheet(wb, wsEmpty, "Rankings");
+      }
+
       const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx", cellStyles: true });
-      
+
       const now = new Date();
       const YYYY = now.getFullYear();
       const MM = String(now.getMonth() + 1).padStart(2, "0");
@@ -304,7 +410,7 @@ router.get(
       const timestamp = `${YYYY}${MM}${DD}_${HH}${mm}`;
       const filename = `Rankings_${timestamp}.xlsx`;
 
-      res.setHeader("Content-Disposition", `attachment; filename=${filename}`);
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
       res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       res.send(buf);
     } catch (e) {
@@ -323,51 +429,31 @@ router.get(
     if (!programId) { res.status(400).json({ error: "programId required" }); return; }
 
     try {
-      const specFilter = req.query["specialityId"] && req.query["specialityId"] !== "all"
-        ? Number(req.query["specialityId"])
-        : undefined;
-      const examFilter = req.query["examId"] && req.query["examId"] !== "all"
-        ? Number(req.query["examId"])
-        : undefined;
-
-      let scores = await computeScoresForProgram(programId, Boolean((req as any).isMockMode));
-      if (examFilter && !isNaN(examFilter)) {
-        const { examAttemptsTable, candidateExamAssignmentsTable } = await import("@workspace/db");
-        const examAttempts = await readDb.select().from(examAttemptsTable).where(eq(examAttemptsTable.examId, examFilter));
-        const examAssignments = await readDb.select().from(candidateExamAssignmentsTable).where(eq(candidateExamAssignmentsTable.examId, examFilter));
-        const examCandIds = new Set([
-          ...examAttempts.map(a => a.candidateId),
-          ...examAssignments.map(a => a.candidateId)
-        ]);
-        if (examCandIds.size > 0) {
-          scores = scores.filter(s => examCandIds.has(s.candidateId));
-        }
-      }
-
-      const [programs, allSpecs, units] = await Promise.all([
+      const filters = parseRankingFilters(req.query as Record<string, any>);
+      const [programRows, units, context] = await Promise.all([
         readDb.select().from(programsTable).where(eq(programsTable.id, programId)),
-        readDb.select().from(specialitiesTable).where(eq(specialitiesTable.programId, programId)),
         readDb.select().from(unitsTable),
+        loadFilteredRankingContext(programId, Boolean((req as any).isMockMode), filters),
       ]);
-      const program = programs[0];
-      const specs = specFilter && !isNaN(specFilter) ? allSpecs.filter(s => s.id === specFilter) : allSpecs;
-      const candIds = scores.map(s => s.candidateId);
-      const candidates = candIds.length > 0
-        ? await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candIds))
-        : [];
+      const program = programRows[0];
+      const { scores, allSpecs, filteredSpecs, candMap } = context;
+      const candIds = scores.map((s) => s.candidateId);
       const submissions = candIds.length > 0
         ? await readDb.select().from(applicationSubmissionsTable).where(inArray(applicationSubmissionsTable.candidateId, candIds))
         : [];
 
-      const candMap = new Map(candidates.map(c => [c.id, c]));
-      const subByCand = new Map(submissions.filter(s => s.candidateId).map(s => [s.candidateId!, s]));
-      const unitMap = new Map(units.map(u => [u.id, u.name]));
-      const specNameMap = new Map(allSpecs.map(s => [s.id, s.name]));
+      const subByCand = new Map(submissions.filter((s) => s.candidateId).map((s) => [s.candidateId!, s]));
+      const unitMap = new Map(units.map((u) => [u.id, u.name]));
+      const specNameMap = new Map(allSpecs.map((s) => [s.id, s.name]));
 
-      const groups: SpecialityRankSheetGroup[] = specs
+      const groups: SpecialityRankSheetGroup[] = filteredSpecs
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((spec) => {
-          const specCandidates = scores.filter(s => s.specialityScores[spec.id] !== undefined);
+          const specCandidates = scores.filter((s) => {
+            if (s.specialityScores[spec.id] === undefined) return false;
+            const vivaStatus = s.specialityVivaStatus[spec.id] ?? "complete";
+            return matchesVivaStatusFilter(vivaStatus, filters.vivaStatusFilter);
+          });
           specCandidates.sort((a, b) => {
             const pendA = a.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
             const pendB = b.specialityVivaStatus[spec.id] === "pending" ? 1 : 0;
@@ -388,8 +474,8 @@ router.get(
               const sub = subByCand.get(s.candidateId);
               const qual = [sub?.pgQualifications || cand?.qualification, sub?.degree].filter(Boolean).join(" · ") || null;
               const otherSpecs = s.preferenceSpecIds
-                .filter(id => id !== spec.id)
-                .map(id => specNameMap.get(id))
+                .filter((id) => id !== spec.id)
+                .map((id) => specNameMap.get(id))
                 .filter((n): n is string => Boolean(n));
 
               return {
@@ -407,7 +493,8 @@ router.get(
               };
             }),
           };
-        });
+        })
+        .filter((g) => g.rows.length > 0 || filteredSpecs.length === 1);
 
       const pdfBuffer = await generateRankSheetPdf({
         programName: program?.name || "Fellowship Program",

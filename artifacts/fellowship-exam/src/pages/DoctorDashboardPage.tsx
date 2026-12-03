@@ -425,16 +425,16 @@ export default function DoctorDashboardPage({ onOpenExamination }: { onOpenExami
                     placeholder="Search candidate, roll no..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="h-9 pl-9 text-xs rounded-xl border-slate-200 bg-white font-medium"
+                    className="h-11 pl-9 text-sm rounded-xl border-slate-200 bg-white font-medium"
                   />
                 </div>
 
                 {/* Status Toggle Buttons */}
-                <div className="flex items-center bg-slate-200/80 p-0.5 rounded-xl border border-slate-200">
+                <div className="flex items-center bg-slate-200/80 p-1 rounded-xl border border-slate-200 gap-1">
                   <button
                     type="button"
                     onClick={() => setStatusFilter("all")}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                       statusFilter === "all"
                         ? "bg-white text-slate-900 shadow-xs"
                         : "text-slate-600 hover:text-slate-900"
@@ -445,7 +445,7 @@ export default function DoctorDashboardPage({ onOpenExamination }: { onOpenExami
                   <button
                     type="button"
                     onClick={() => setStatusFilter("pending")}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                       statusFilter === "pending"
                         ? "bg-amber-500 text-white shadow-xs"
                         : "text-slate-600 hover:text-slate-900"
@@ -456,7 +456,7 @@ export default function DoctorDashboardPage({ onOpenExamination }: { onOpenExami
                   <button
                     type="button"
                     onClick={() => setStatusFilter("completed")}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                    className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all ${
                       statusFilter === "completed"
                         ? "bg-emerald-600 text-white shadow-xs"
                         : "text-slate-600 hover:text-slate-900"
@@ -485,93 +485,161 @@ export default function DoctorDashboardPage({ onOpenExamination }: { onOpenExami
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="bg-slate-100/70 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
-                      <th className="text-left px-5 py-3">Candidate</th>
-                      <th className="text-left px-4 py-3">Candidate Code</th>
-                      <th className="text-left px-4 py-3">Qualification / College</th>
-                      <th className="text-left px-4 py-3">Speciality Applied</th>
-                      <th className="text-center px-4 py-3">Status / Score</th>
-                      <th className="text-right px-5 py-3">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {filteredAssignments.map((c) => {
-                      const isDone = !!c.existingScore;
-                      return (
-                        <tr key={c.candidateId} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="px-5 py-3.5">
-                            <div className="flex items-center gap-3">
-                              {c.photoUrl ? (
-                                <img
-                                  src={c.photoUrl}
-                                  alt={c.candidateName}
-                                  className="w-10 h-10 rounded-full object-cover border border-slate-200 shadow-2xs"
-                                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
-                                />
-                              ) : (
-                                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-indigo-700 text-white font-black text-xs flex items-center justify-center shadow-2xs">
-                                  {c.candidateName.substring(0, 2).toUpperCase()}
-                                </div>
-                              )}
-                              <div>
-                                <p className="font-bold text-slate-900 text-sm leading-snug">
-                                  {c.candidateName}
-                                </p>
-                                <p className="text-[11px] text-slate-500 font-medium">
-                                  {c.email} {c.phone ? `· ${c.phone}` : ""}
-                                </p>
-                              </div>
+              <>
+                {/* Tablet / Touch Card View (Lenovo Tablet Friendly) */}
+                <div className="xl:hidden divide-y divide-slate-100 bg-white">
+                  {filteredAssignments.map((c) => {
+                    const isDone = !!c.existingScore;
+                    return (
+                      <div key={`card-${c.candidateId}`} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          {c.photoUrl ? (
+                            <img
+                              src={c.photoUrl}
+                              alt={c.candidateName}
+                              className="w-14 h-14 rounded-2xl object-cover border-2 border-slate-200 shadow-2xs shrink-0"
+                              onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                            />
+                          ) : (
+                            <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white font-black text-base flex items-center justify-center shadow-2xs shrink-0">
+                              {c.candidateName.substring(0, 2).toUpperCase()}
                             </div>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <span className="font-mono font-bold text-xs bg-slate-100 text-slate-800 px-2 py-0.5 rounded-md border border-slate-200">
-                              {c.candidateCode}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <p className="font-bold text-slate-800">{c.qualification || "MBBS / MS / DNB"}</p>
-                            <p className="text-[11px] text-slate-500 truncate max-w-xs">{c.collegeName || "—"}</p>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <Badge variant="outline" className="text-[10px] font-bold border-indigo-200 text-indigo-700 bg-indigo-50/60">
-                              {c.specialityName || stats?.specialityName || "Applied Speciality"}
-                            </Badge>
-                          </td>
-                          <td className="px-4 py-3.5 text-center">
-                            {isDone ? (
-                              <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-xs px-2.5 py-1">
-                                <CheckCircle2 className="h-3 w-3 mr-1" />
-                                {c.existingScore.score} / {stats?.isMindMatterPanel ? 10 : 50}
+                          )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-black text-slate-900 text-base leading-snug truncate">
+                                {c.candidateName}
+                              </p>
+                              <span className="font-mono font-bold text-xs bg-slate-100 text-slate-800 px-2.5 py-0.5 rounded-lg border border-slate-200">
+                                {c.candidateCode}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600 font-semibold truncate">
+                              {c.qualification || "MBBS / MS / DNB"}{c.collegeName ? ` · ${c.collegeName}` : ""}
+                            </p>
+                            <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                              <Badge variant="outline" className="text-[11px] font-bold border-indigo-200 text-indigo-700 bg-indigo-50/60">
+                                {c.specialityName || stats?.specialityName || "Applied Speciality"}
                               </Badge>
-                            ) : (
-                              <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-bold text-[11px] px-2.5 py-0.5">
-                                Pending
+                              {isDone ? (
+                                <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-xs px-2.5 py-0.5">
+                                  <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                                  {c.existingScore.score} / {stats?.isMindMatterPanel ? 10 : 50}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-bold text-xs px-2.5 py-0.5">
+                                  Pending Score
+                                </Badge>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <Button
+                          onClick={() => setSelectedCandidateId(c.candidateId)}
+                          className={`min-h-[48px] px-5 rounded-2xl text-sm font-black gap-2 shadow-sm shrink-0 w-full sm:w-auto ${
+                            isDone
+                              ? "bg-indigo-600 hover:bg-indigo-700 text-white"
+                              : "bg-orange-600 hover:bg-orange-700 text-white"
+                          }`}
+                        >
+                          <Stethoscope className="h-4 w-4" />
+                          {isDone ? "Review / Edit Score" : "Examine & Enter Score"}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table View */}
+                <div className="hidden xl:block overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="bg-slate-100/70 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[10px]">
+                        <th className="text-left px-5 py-3">Candidate</th>
+                        <th className="text-left px-4 py-3">Candidate Code</th>
+                        <th className="text-left px-4 py-3">Qualification / College</th>
+                        <th className="text-left px-4 py-3">Speciality Applied</th>
+                        <th className="text-center px-4 py-3">Status / Score</th>
+                        <th className="text-right px-5 py-3">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {filteredAssignments.map((c) => {
+                        const isDone = !!c.existingScore;
+                        return (
+                          <tr key={c.candidateId} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="px-5 py-3.5">
+                              <div className="flex items-center gap-3">
+                                {c.photoUrl ? (
+                                  <img
+                                    src={c.photoUrl}
+                                    alt={c.candidateName}
+                                    className="w-10 h-10 rounded-full object-cover border border-slate-200 shadow-2xs"
+                                    onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                                  />
+                                ) : (
+                                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-indigo-700 text-white font-black text-xs flex items-center justify-center shadow-2xs">
+                                    {c.candidateName.substring(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div>
+                                  <p className="font-bold text-slate-900 text-sm leading-snug">
+                                    {c.candidateName}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 font-medium">
+                                    {c.email} {c.phone ? `· ${c.phone}` : ""}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <span className="font-mono font-bold text-xs bg-slate-100 text-slate-800 px-2 py-0.5 rounded-md border border-slate-200">
+                                {c.candidateCode}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <p className="font-bold text-slate-800">{c.qualification || "MBBS / MS / DNB"}</p>
+                              <p className="text-[11px] text-slate-500 truncate max-w-xs">{c.collegeName || "—"}</p>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <Badge variant="outline" className="text-[10px] font-bold border-indigo-200 text-indigo-700 bg-indigo-50/60">
+                                {c.specialityName || stats?.specialityName || "Applied Speciality"}
                               </Badge>
-                            )}
-                          </td>
-                          <td className="px-5 py-3.5 text-right">
-                            <Button
-                              size="sm"
-                              onClick={() => setSelectedCandidateId(c.candidateId)}
-                              className={`h-8 px-3.5 rounded-lg text-xs font-bold gap-1.5 shadow-2xs ${
-                                isDone
-                                  ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200"
-                                  : "bg-orange-600 hover:bg-orange-700 text-white font-black"
-                              }`}
-                            >
-                              <Stethoscope className="h-3.5 w-3.5" />
-                              {isDone ? "Review / Edit Score" : "Examine & Enter Score"}
-                            </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            </td>
+                            <td className="px-4 py-3.5 text-center">
+                              {isDone ? (
+                                <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 font-black text-xs px-2.5 py-1">
+                                  <CheckCircle2 className="h-3 w-3 mr-1" />
+                                  {c.existingScore.score} / {stats?.isMindMatterPanel ? 10 : 50}
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-bold text-[11px] px-2.5 py-0.5">
+                                  Pending
+                                </Badge>
+                              )}
+                            </td>
+                            <td className="px-5 py-3.5 text-right">
+                              <Button
+                                size="sm"
+                                onClick={() => setSelectedCandidateId(c.candidateId)}
+                                className={`min-h-[40px] px-4 rounded-xl text-xs font-bold gap-1.5 shadow-2xs ${
+                                  isDone
+                                    ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200"
+                                    : "bg-orange-600 hover:bg-orange-700 text-white font-black"
+                                }`}
+                              >
+                                <Stethoscope className="h-3.5 w-3.5" />
+                                {isDone ? "Review / Edit Score" : "Examine & Enter Score"}
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 

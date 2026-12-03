@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { KeyRound, Eye, EyeOff, CheckCircle2, Building2, BadgeCheck, Briefcase, Database, AlertTriangle, Mail, Settings, Send, Loader2 } from "lucide-react";
 import { useToast } from "../hooks/use-toast";
 import { RoleAvatar } from "../components/RoleAvatar";
+import { canManageSmtpSettings } from "../lib/utils";
 
 interface CandidateProfile {
   id: number; candidateCode: string; fullName: string; email: string;
@@ -336,7 +337,19 @@ function EmailSettingsPanel() {
   const handleSave = async () => {
     setLoading(true);
     try {
-      await api.patch("/settings/email", settings);
+      const payload: Record<string, any> = {
+        enabled: settings.enabled,
+        host: settings.host,
+        port: settings.port,
+        user: settings.user,
+        useSsl: settings.useSsl,
+        fromName: settings.fromName,
+        fromEmail: settings.fromEmail,
+      };
+      if (settings.pass?.trim()) {
+        payload.pass = settings.pass.trim();
+      }
+      await api.patch("/settings/email", payload);
       toast({ title: "Email settings updated" });
       refetch();
     } catch (err: any) {
@@ -353,7 +366,16 @@ function EmailSettingsPanel() {
     }
     setTesting(true);
     try {
-      await api.post("/settings/email/test", { to: testEmail });
+      await api.post("/settings/email/test", {
+        to: testEmail,
+        host: settings.host,
+        port: settings.port,
+        user: settings.user,
+        pass: settings.pass?.trim() || undefined,
+        useSsl: settings.useSsl,
+        fromName: settings.fromName,
+        fromEmail: settings.fromEmail,
+      });
       toast({ title: "Test email sent successfully" });
     } catch (err: any) {
       toast({ title: "Test failed", description: err.message, variant: "destructive" });
@@ -433,15 +455,27 @@ function EmailSettingsPanel() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 pt-2">
-          <input 
-            type="checkbox" 
-            id="useSsl" 
-            checked={settings.useSsl} 
-            onChange={e => setSettings({...settings, useSsl: e.target.checked})}
-            className="rounded border-slate-300 h-4 w-4 text-primary focus:ring-primary/20"
-          />
-          <Label htmlFor="useSsl" className="text-sm font-medium cursor-pointer">Use SSL/TLS Security</Label>
+        <div className="flex flex-wrap items-center gap-6 pt-2">
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="smtpEnabled"
+              checked={settings.enabled}
+              onChange={e => setSettings({...settings, enabled: e.target.checked})}
+              className="rounded border-slate-300 h-4 w-4 text-primary focus:ring-primary/20"
+            />
+            <Label htmlFor="smtpEnabled" className="text-sm font-medium cursor-pointer">Enable Outgoing SMTP Emails</Label>
+          </div>
+          <div className="flex items-center gap-2">
+            <input 
+              type="checkbox" 
+              id="useSsl" 
+              checked={settings.useSsl} 
+              onChange={e => setSettings({...settings, useSsl: e.target.checked})}
+              className="rounded border-slate-300 h-4 w-4 text-primary focus:ring-primary/20"
+            />
+            <Label htmlFor="useSsl" className="text-sm font-medium cursor-pointer">Use SSL/TLS Security</Label>
+          </div>
         </div>
 
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row gap-4 justify-between">
@@ -502,7 +536,7 @@ export default function ProfilePage() {
       {user?.role === "super_admin" && (
         <div className="space-y-6">
           <MockDataToggle />
-          <EmailSettingsPanel />
+          {canManageSmtpSettings(user) && <EmailSettingsPanel />}
         </div>
       )}
 

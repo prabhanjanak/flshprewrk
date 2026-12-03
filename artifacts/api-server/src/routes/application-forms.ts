@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { DEFAULT_SECTIONS } from "../lib/default-sections";
-import { eq, ne, desc, inArray, and, or, sql, ilike } from "drizzle-orm";
+import { eq, ne, desc, inArray, and, or, sql, ilike, isNull } from "drizzle-orm";
 import { 
   db, applicationFormsTable, applicationSubmissionsTable, programsTable, 
   candidatesTable, candidatePreferencesTable, specialitiesTable, paymentSettingsTable, 
@@ -20,7 +20,9 @@ import {
   generateCallLetterPdf, 
   generateOfferLetterPdf, 
   isRetinaSpecialty,
-  cleanDoctorName
+  cleanDoctorName,
+  resolveUnitCmoName,
+  formatReportingAuthority,
 } from "../lib/letters";
 import { google } from "googleapis";
 import fs from "fs/promises";
@@ -29,7 +31,13 @@ import path from "path";
 import os from "os";
 import PDFDocument from "pdfkit";
 import * as archiverPkg from "archiver";
-const archiver: any = (archiverPkg as any)?.default || archiverPkg;
+function createZipArchive(options: any) {
+  const pkg = archiverPkg as any;
+  if (typeof pkg.ZipArchive === "function") return new pkg.ZipArchive(options);
+  if (typeof pkg.default === "function") return pkg.default("zip", options);
+  if (typeof pkg === "function") return pkg("zip", options);
+  throw new Error("ZipArchive constructor unavailable");
+}
 import { 
   parseSpecializationString, 
   formatDOBToStandard, 
@@ -172,7 +180,12 @@ router.get(
       const subs = await db
         .select()
         .from(applicationSubmissionsTable)
-        .where(and(eq(applicationSubmissionsTable.formId, formId), ne(applicationSubmissionsTable.saveAsDraft, true)))
+        .where(
+          and(
+            eq(applicationSubmissionsTable.formId, formId),
+            or(eq(applicationSubmissionsTable.saveAsDraft, false), isNull(applicationSubmissionsTable.saveAsDraft))
+          )
+        )
         .orderBy(desc(applicationSubmissionsTable.submittedAt));
 
       if (subs.length === 0) {
@@ -185,23 +198,39 @@ router.get(
         : [];
       const candidateByEmail = new Map(candidates.map(c => [c.email.toLowerCase(), c]));
 
-      const archive = archiver("zip", { zlib: { level: 6 } });
+      const archive = createZipArchive({ zlib: { level: 6 } });
+      archive.on("warning", (warn: any) => console.warn("[export-applications-zip] archiver warning:", warn));
+      archive.on("error", (err: any) => {
+        console.error("[export-applications-zip] archiver error:", err);
+        if (!res.headersSent) {
+          res.status(500).json({ error: err?.message || "Archive stream error" });
+        } else {
+          res.end();
+        }
+      });
+
       const safeTitle = form.title.replace(/[^a-zA-Z0-9_-]/g, "_");
       const zipFileName = `Applications_${safeTitle}_${Date.now()}.zip`;
 
       res.setHeader("Content-Type", "application/zip");
       res.setHeader("Content-Disposition", `attachment; filename="${zipFileName}"`);
+      const finishedPromise = new Promise<void>((resolve, reject) => {
+        res.on("close", resolve);
+        res.on("finish", resolve);
+        res.on("error", reject);
+      });
       archive.pipe(res);
 
+      const usedPaths = new Set<string>();
       for (const sub of subs) {
         try {
           const candidate = sub.email ? candidateByEmail.get(sub.email.toLowerCase()) : null;
           const pdfBuffer = await generateSubmissionPdfBuffer(sub, form, program, candidate);
 
           const rawFullName = sub.fullName || candidate?.fullName || "Candidate";
-          const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+          const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || `Candidate_${sub.id}`;
           const rawMobile = sub.phone || candidate?.phone || "NoMobile";
-          const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "");
+          const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "") || String(sub.id);
 
           const specs = parseSpecializationString(sub.specialization);
           const targetSpecs = specs.length > 0 ? specs : ["General_Fellowship"];
@@ -209,8 +238,13 @@ router.get(
           for (const spec of targetSpecs) {
             const cleanSpec = spec.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
             const folderName = cleanSpec || "General";
-            const fileName = `${cleanFullName}_${cleanSpec}_${cleanMobile}.pdf`;
-            const entryPath = `${folderName}/${fileName}`;
+            let fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}.pdf`;
+            let entryPath = `${folderName}/${fileName}`;
+            if (usedPaths.has(entryPath)) {
+              fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}_${sub.id}.pdf`;
+              entryPath = `${folderName}/${fileName}`;
+            }
+            usedPaths.add(entryPath);
             archive.append(pdfBuffer, { name: entryPath });
           }
         } catch (subErr) {
@@ -219,6 +253,7 @@ router.get(
       }
 
       await archive.finalize();
+      await finishedPromise;
     } catch (err: any) {
       console.error("[export-applications-zip] error:", err);
       if (!res.headersSent) res.status(500).json({ error: err.message || "Failed to generate applications ZIP" });
@@ -701,27 +736,36 @@ router.get(
       const units = await db.select().from(unitsTable);
 
       let unitName = (req.query.unitName as string) || "";
-      if (!unitName && cand?.unitId) {
-        const u = units.find(x => x.id === cand.unitId);
-        if (u) unitName = u.name;
+      let matchedUnit = cand?.unitId ? units.find((x) => x.id === cand.unitId) : undefined;
+      if (unitName) {
+        const cleanU = unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim().toLowerCase();
+        matchedUnit = units.find((x) => x.name.toLowerCase() === cleanU || x.name.toLowerCase().includes(cleanU)) || matchedUnit;
+      } else if (matchedUnit) {
+        unitName = matchedUnit.name;
       }
       if (!unitName && sub.centerPreference) {
         unitName = String(sub.centerPreference).replace(/[{}"[\]]/g, "").trim().split(",")[0] || "Bangalore";
+        const cleanU = unitName.toLowerCase();
+        matchedUnit = units.find((x) => x.name.toLowerCase() === cleanU || x.name.toLowerCase().includes(cleanU)) || matchedUnit;
       }
       if (!unitName) unitName = "Bangalore";
 
       const specs = parseSpecializationString(sub.specialization);
       const specialization = (req.query.specialization as string) || (specs[0] || "Cataract & IOL");
       const duration = req.query.duration ? Number(req.query.duration) : (isRetinaSpecialty(specialization) ? 24 : 18);
-      const effectiveDate = (req.query.effectiveDate as string) || "6th January 2027";
-      const interviewDate = (req.query.interviewDate as string) || (isRetinaSpecialty(specialization) ? "7th December 2026" : "8th December 2026");
+      const effectiveDate = (req.query.effectiveDate as string) || "11.01.2027, Monday";
+      const interviewDate = (req.query.interviewDate as string) || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
+      const resolvedCmo = formatReportingAuthority(
+        resolveUnitCmoName(unitName, (req.query.cmoName as string) || matchedUnit?.cmoName),
+        unitName
+      );
 
       const pdfBuffer = await generateOfferLetterPdf({
         candidateName: sub.fullName,
         candidateCode,
         specialization,
         unitName,
-        cmoName: req.query.cmoName as string,
+        cmoName: resolvedCmo,
         address: sub.permanentAddress || sub.mailingAddress || cand?.address,
         durationMonths: duration,
         effectiveDate,
@@ -730,8 +774,9 @@ router.get(
       });
 
       const filename = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
+      const disposition = req.query.download === "1" ? "attachment" : "inline";
       res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+      res.setHeader("Content-Disposition", `${disposition}; filename="${filename}"`);
       res.send(pdfBuffer);
     } catch (err: any) {
       console.error("[submission offer-letter-pdf] Error:", err);
@@ -762,47 +807,73 @@ router.post(
       const units = await db.select().from(unitsTable);
 
       let unitName = (req.body.unitName as string) || "";
-      if (!unitName && cand?.unitId) {
-        const u = units.find(x => x.id === cand.unitId);
-        if (u) unitName = u.name;
+      let matchedUnit = req.body.unitId
+        ? units.find((x) => x.id === Number(req.body.unitId))
+        : (cand?.unitId ? units.find((x) => x.id === cand.unitId) : undefined);
+      if (unitName) {
+        const cleanU = unitName.replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "").trim().toLowerCase();
+        matchedUnit = units.find((x) => x.name.toLowerCase() === cleanU || x.name.toLowerCase().includes(cleanU)) || matchedUnit;
+      } else if (matchedUnit) {
+        unitName = matchedUnit.name;
       }
       if (!unitName && sub.centerPreference) {
         unitName = String(sub.centerPreference).replace(/[{}"[\]]/g, "").trim().split(",")[0] || "Bangalore";
+        const cleanU = unitName.toLowerCase();
+        matchedUnit = units.find((x) => x.name.toLowerCase() === cleanU || x.name.toLowerCase().includes(cleanU)) || matchedUnit;
       }
       if (!unitName) unitName = "Bangalore";
 
       const specs = parseSpecializationString(sub.specialization);
       const specialization = (req.body.specialization as string) || (specs[0] || "Cataract & IOL");
       const duration = req.body.duration ? Number(req.body.duration) : (isRetinaSpecialty(specialization) ? 24 : 18);
-      const effectiveDate = (req.body.effectiveDate as string) || "6th January 2027";
-      const interviewDate = (req.body.interviewDate as string) || (isRetinaSpecialty(specialization) ? "7th December 2026" : "8th December 2026");
+      const effectiveDate = (req.body.effectiveDate as string) || "11.01.2027, Monday";
+      const interviewDate = (req.body.interviewDate as string) || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
+      const resolvedCmo = formatReportingAuthority(
+        resolveUnitCmoName(unitName, (req.body.cmoName as string) || matchedUnit?.cmoName),
+        unitName
+      );
+      const stipendAmount = (req.body.stipend as string) || "Rs 40,000";
 
       const pdfBuffer = await generateOfferLetterPdf({
         candidateName: sub.fullName,
         candidateCode,
         specialization,
         unitName,
-        cmoName: req.body.cmoName as string,
+        cmoName: resolvedCmo,
         address: sub.permanentAddress || sub.mailingAddress || cand?.address,
         durationMonths: duration,
         effectiveDate,
         interviewDate,
-        stipendAmount: (req.body.stipend as string) || "Rs 40,000",
+        stipendAmount,
       });
 
       const fileName = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
 
-      await sendOfferLetterWithAttachment({
+      const emailResult = await sendOfferLetterWithAttachment({
         toEmail: sub.email,
         toName: sub.fullName,
         pdfBuffer,
         fileName,
         unitName,
         specialization,
+        cmoName: resolvedCmo,
+        stipendFormatted: stipendAmount,
+        durationMonths: duration,
         effectiveDate,
       });
 
-      res.json({ success: true, fileName });
+      if (emailResult.sent) {
+        const existingNotes = sub.reviewNotes || "";
+        const nextNotes = existingNotes.includes("[OFFER SENT]")
+          ? existingNotes
+          : `${existingNotes ? `${existingNotes} ` : ""}[OFFER SENT]`.trim();
+        await db
+          .update(applicationSubmissionsTable)
+          .set({ reviewNotes: nextNotes })
+          .where(eq(applicationSubmissionsTable.id, sub.id));
+      }
+
+      res.json({ success: true, fileName, emailSent: emailResult.sent, message: emailResult.reason });
     } catch (err: any) {
       console.error("[submission send-offer-letter] Error:", err);
       res.status(500).json({ error: err.message || "Failed to send offer letter" });
@@ -2856,6 +2927,7 @@ router.post("/apply/:token", async (req, res) => {
     sections.forEach((sec: any) => {
       if (!sec.enabled) return;
       sec.fields.forEach((f: any) => {
+        if (f.type === "info" || f.type === "heading" || f.type === "static_text" || f.id === "intro_text") return;
         let val = body[f.id];
         if (val === undefined) return;
 

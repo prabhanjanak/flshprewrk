@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { useToast } from "../hooks/use-toast";
 
-interface Unit { id: number; name: string; city: string | null; location: string | null; candidateCount: number; staffCount: number; }
+interface Unit { id: number; name: string; city: string | null; location: string | null; cmoName?: string | null; candidateCount: number; staffCount: number; }
 interface StaffMember { id: number; fullName: string; email: string; role: string; salutation: string | null; employeeId: string | null; active: boolean; designation?: string; }
 interface CandidateRow {
   id: number; candidateCode: string; fullName: string; email: string; phone: string | null;
@@ -28,7 +28,7 @@ interface CandidateRow {
   collegeName: string | null; address: string | null; createdAt: string;
   documents: { id: number; docType: string; fileName: string; fileUrl: string | null }[];
 }
-interface UnitDetail { id: number; name: string; city: string | null; location: string | null; staff: StaffMember[]; candidates: CandidateRow[]; }
+interface UnitDetail { id: number; name: string; city: string | null; location: string | null; cmoName?: string | null; staff: StaffMember[]; candidates: CandidateRow[]; }
 
 const ROLE_LABELS: Record<string, string> = {
   super_admin: "Super Admin", program_admin: "Program Admin",
@@ -67,7 +67,7 @@ export default function UnitsPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [editUnit, setEditUnit] = useState<Unit | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
-  const [addForm, setAddForm] = useState({ name: "", city: "", location: "" });
+  const [addForm, setAddForm] = useState({ name: "", city: "", location: "", cmoName: "" });
 
   const { data: units = [], isLoading } = useQuery<Unit[]>({
     queryKey: ["units"],
@@ -93,13 +93,13 @@ export default function UnitsPage() {
       toast({ title: "Unit Added", description: "The hospital unit has been successfully registered." });
       qc.invalidateQueries({ queryKey: ["units"] });
       setAddOpen(false);
-      setAddForm({ name: "", city: "", location: "" });
+      setAddForm({ name: "", city: "", location: "", cmoName: "" });
     },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
   const editMutation = useMutation({
-    mutationFn: ({ id, ...data }: { id: number; name: string; city: string; location: string }) =>
+    mutationFn: ({ id, ...data }: { id: number; name: string; city: string; location: string; cmoName: string }) =>
       api.patch<Unit>(`/units/${id}`, data),
     onSuccess: () => {
       toast({ title: "Unit Updated" });
@@ -295,6 +295,9 @@ export default function UnitsPage() {
                     <MapPin className="h-3.5 w-3.5 text-orange-500" />
                     <span>{unit?.city}{unit?.location ? ` · ${unit.location}` : ""}</span>
                   </div>
+                  {unit?.cmoName && (
+                    <p className="text-xs font-semibold text-indigo-700">CMO: {unit.cmoName}</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -466,10 +469,14 @@ export default function UnitsPage() {
                     <Label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Detailed Location / Address</Label>
                     <Input className="h-12 rounded-xl" value={editUnit.location ?? ""} onChange={(e) => setEditUnit((u) => u ? { ...u, location: e.target.value } : u)} />
                   </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Chief Medical Officer (CMO)</Label>
+                    <Input placeholder="Dr. Kaushik Murali - Chief Medical Officer" className="h-12 rounded-xl" value={editUnit.cmoName ?? ""} onChange={(e) => setEditUnit((u) => u ? { ...u, cmoName: e.target.value } : u)} />
+                  </div>
                 </div>
                 <DialogFooter className="pt-2">
                   <Button variant="ghost" onClick={() => setEditUnit(null)} className="h-12 px-6 rounded-xl">Discard</Button>
-                  <Button className="h-12 px-8 rounded-xl bg-orange-600 font-bold hover:bg-orange-700 transition-all shadow-lg shadow-orange-200" disabled={editMutation.isPending} onClick={() => editUnit && editMutation.mutate({ id: editUnit.id, name: editUnit.name, city: editUnit.city ?? "", location: editUnit.location ?? "" })}>
+                  <Button className="h-12 px-8 rounded-xl bg-orange-600 font-bold hover:bg-orange-700 transition-all shadow-lg shadow-orange-200" disabled={editMutation.isPending} onClick={() => editUnit && editMutation.mutate({ id: editUnit.id, name: editUnit.name, city: editUnit.city ?? "", location: editUnit.location ?? "", cmoName: editUnit.cmoName ?? "" })}>
                     {editMutation.isPending ? "Applying..." : "Save Changes"}
                   </Button>
                 </DialogFooter>
@@ -579,6 +586,9 @@ export default function UnitsPage() {
                     <MapPin className="h-3.5 w-3.5 text-blue-500" />
                     <span className="font-medium">{u.city || "Not Specified"}</span>
                   </div>
+                  {u.cmoName && (
+                    <p className="text-xs font-semibold text-indigo-700 pl-5 line-clamp-1">{u.cmoName}</p>
+                  )}
                   {u.location && (
                     <p className="text-[10px] text-muted-foreground/70 italic leading-relaxed pl-5 line-clamp-1">— {u.location}</p>
                   )}
@@ -631,6 +641,10 @@ export default function UnitsPage() {
                   <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Detailed Location</Label>
                   <Input placeholder="Varthur Main Road" className="h-12 rounded-xl" value={addForm.location} onChange={(e) => setAddForm((f) => ({ ...f, location: e.target.value }))} />
                 </div>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Chief Medical Officer (CMO)</Label>
+                <Input placeholder="Dr. Kaushik Murali - Chief Medical Officer" className="h-12 rounded-xl" value={addForm.cmoName} onChange={(e) => setAddForm((f) => ({ ...f, cmoName: e.target.value }))} />
               </div>
             </div>
             <DialogFooter className="pt-2">

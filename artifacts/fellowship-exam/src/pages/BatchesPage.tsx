@@ -180,9 +180,9 @@ export default function BatchesPage() {
       timing: `${startHour}:${startMin} ${startPeriod} - ${endHour}:${endMin} ${endPeriod}`,
       venue: formData.get("venue"),
       programId: programId,
-      mcqTotalMarks: parseFloat(formData.get("mcqTotal") as string) || 50,
-      psychometricTotalMarks: parseFloat(formData.get("psychTotal") as string) || 50,
-      interviewTotalMarks: parseFloat(formData.get("interviewTotal") as string) || 100,
+      mcqTotalMarks: parseFloat(formData.get("mcqTotal") as string) || 40,
+      psychometricTotalMarks: parseFloat(formData.get("psychTotal") as string) || 10,
+      interviewTotalMarks: parseFloat(formData.get("interviewTotal") as string) || 50,
     };
 
     if (isNaN(data.programId)) {

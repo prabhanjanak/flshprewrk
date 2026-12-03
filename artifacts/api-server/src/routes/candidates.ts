@@ -29,14 +29,26 @@ import PDFDocument from "pdfkit";
 import path from "path";
 import fs from "fs/promises";
 import { parseSpecializationString, formatDOBToStandard, formatToLocalDateTime } from "../lib/utils";
-import { generateCallLetterPdf, generateOfferLetterPdf, isRetinaSpecialty } from "../lib/letters";
+import {
+  generateCallLetterPdf,
+  generateOfferLetterPdf,
+  isRetinaSpecialty,
+  resolveUnitCmoName,
+  formatReportingAuthority,
+} from "../lib/letters";
 import { generateAttendanceSheetPdf, generateAttendanceSheetExcel, type SpecialityAttendanceGroup } from "../lib/attendance-and-ranks";
 import * as XLSX from "xlsx";
 import * as archiverPkg from "archiver";
 import { generateSubmissionPdfBuffer } from "./application-forms";
 import { generateApplicationPdfBuffer, appendApplicationToPdfDoc, stampLetterPageFooters } from "../lib/application-pdf";
 
-const archiver: any = (archiverPkg as any)?.default || archiverPkg;
+function createZipArchive(options: any) {
+  const pkg = archiverPkg as any;
+  if (typeof pkg.ZipArchive === "function") return new pkg.ZipArchive(options);
+  if (typeof pkg.default === "function") return pkg.default("zip", options);
+  if (typeof pkg === "function") return pkg("zip", options);
+  throw new Error("ZipArchive constructor unavailable");
+}
 
 const router: Router = Router();
 
@@ -211,6 +223,7 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     phone: c.phone,
     unitId: c.unitId,
     unitName: unit?.name ?? null,
+    unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
     status: c.status,
     mcqScore,
     psychometricScore,
@@ -514,6 +527,8 @@ router.get("/candidates", requireAuth, async (req, res) => {
       phone: c.phone,
       unitId: c.unitId,
       unitName: unit?.name ?? null,
+      unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
+      offerSent: Boolean(sub?.reviewNotes?.includes("[OFFER SENT]")),
       status: c.status,
       specializations,
       preferences: prefs.map((p) => ({
@@ -1147,8 +1162,8 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
       }
     }
     if (mcqScore !== undefined && mcqScore !== null) {
-      if (mcqScore < 0 || mcqScore > 50) {
-        res.status(400).json({ error: "MCQ score must be between 0 and 50." });
+      if (mcqScore < 0 || mcqScore > 40) {
+        res.status(400).json({ error: "MCQ score must be between 0 and 40 (no negative marking)." });
         return;
       }
     }
@@ -1349,7 +1364,7 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
 });
 
 // Admin / Coordinator: Batch manual MCQ marks entry
-router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator"), async (req, res) => {
   try {
     const { updates } = req.body as { updates: Array<{ candidateId: number; mcqScore: number | null }> };
     if (!Array.isArray(updates) || updates.length === 0) {
@@ -1363,8 +1378,8 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
 
     for (const item of updates) {
       if (item.mcqScore !== null && item.mcqScore !== undefined) {
-        if (item.mcqScore < 0 || item.mcqScore > 50) {
-          return res.status(400).json({ error: `MCQ score for candidate #${item.candidateId} must be between 0 and 50.` });
+        if (item.mcqScore < 0 || item.mcqScore > 40) {
+          return res.status(400).json({ error: `MCQ score for candidate #${item.candidateId} must be between 0 and 40 (no negative marking).` });
         }
       }
 
@@ -1637,13 +1652,28 @@ router.get("/candidates/export-zip", requireAuth, requireRole("super_admin", "pr
       .where(eq(candidatesTable.isMock, (req as any).isMockMode))
       .orderBy(desc(candidatesTable.createdAt));
 
-    const archive = archiver("zip", { zlib: { level: 6 } });
+    const archive = createZipArchive({ zlib: { level: 6 } });
+    archive.on("warning", (warn: any) => console.warn("[candidates-export-zip] archiver warning:", warn));
+    archive.on("error", (err: any) => {
+      console.error("[candidates-export-zip] archiver error:", err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: err?.message || "Archive stream error" });
+      } else {
+        res.end();
+      }
+    });
     const filename = `Candidate_Applications_By_Speciality_${Date.now()}.zip`;
 
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    const finishedPromise = new Promise<void>((resolve, reject) => {
+      res.on("close", resolve);
+      res.on("finish", resolve);
+      res.on("error", reject);
+    });
     archive.pipe(res);
 
+    const usedPaths = new Set<string>();
     for (const c of candidates) {
       try {
         const [sub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
@@ -1668,15 +1698,20 @@ router.get("/candidates/export-zip", requireAuth, requireRole("super_admin", "pr
         }
 
         const rawFullName = c.fullName || sub?.fullName || "Candidate";
-        const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+        const cleanFullName = rawFullName.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "") || `Candidate_${c.id}`;
         const rawMobile = c.phone || sub?.phone || "NoMobile";
-        const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "");
+        const cleanMobile = rawMobile.replace(/[^a-zA-Z0-9]/g, "") || String(c.id);
 
         for (const spec of specs) {
           const cleanSpec = spec.trim().replace(/[^a-zA-Z0-9]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
           const folderName = cleanSpec || "General";
-          const fileName = `${cleanFullName}_${cleanSpec}_${cleanMobile}.pdf`;
-          const entryPath = `${folderName}/${fileName}`;
+          let fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}.pdf`;
+          let entryPath = `${folderName}/${fileName}`;
+          if (usedPaths.has(entryPath)) {
+            fileName = `${cleanFullName}_${cleanSpec || "General"}_${cleanMobile}_${c.id}.pdf`;
+            entryPath = `${folderName}/${fileName}`;
+          }
+          usedPaths.add(entryPath);
           archive.append(buffer, { name: entryPath });
         }
       } catch (err) {
@@ -1685,6 +1720,7 @@ router.get("/candidates/export-zip", requireAuth, requireRole("super_admin", "pr
     }
 
     await archive.finalize();
+    await finishedPromise;
   } catch (err: any) {
     console.error("[candidates-export-zip] error:", err);
     if (!res.headersSent) res.status(500).json({ error: err.message || "Failed to generate ZIP archive." });
@@ -2046,6 +2082,7 @@ router.post("/candidates/:candidateId/assign-unit", requireAuth, requireRole("su
     phone: c.phone,
     unitId: c.unitId,
     unitName: unit?.name ?? null,
+    unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
     status: c.status,
     mcqScore: null,
     psychometricScore: null,
@@ -2361,76 +2398,157 @@ router.get("/candidates/:id/call-letter-pdf", requireAuth, async (req, res) => {
   }
 });
 
+async function resolveCandidateOfferContext(
+  id: number,
+  params: Record<string, any>
+) {
+  let c: typeof candidatesTable.$inferSelect | null = null;
+  let sub: typeof applicationSubmissionsTable.$inferSelect | null = null;
+
+  if (id > 0) {
+    const [found] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
+    c = found ?? null;
+    if (c) {
+      const [foundSub] = await db
+        .select()
+        .from(applicationSubmissionsTable)
+        .where(
+          or(
+            eq(applicationSubmissionsTable.candidateId, c.id),
+            eq(applicationSubmissionsTable.email, c.email)
+          )
+        );
+      sub = foundSub ?? null;
+    }
+  }
+
+  const units = await db.select().from(unitsTable);
+  const paramUnitId = params.unitId ? Number(params.unitId) : null;
+  const paramUnitName = typeof params.unitName === "string" ? params.unitName.trim() : "";
+
+  let matchedUnit = paramUnitId ? units.find((u) => u.id === paramUnitId) : undefined;
+  if (!matchedUnit && paramUnitName) {
+    const cleanParamUnit = paramUnitName
+      .replace(/^sankara\s+eye\s+hospital\s*[-–—,:]?\s*/i, "")
+      .trim()
+      .toLowerCase();
+    matchedUnit = units.find(
+      (u) =>
+        u.name.toLowerCase() === cleanParamUnit ||
+        u.name.toLowerCase() === paramUnitName.toLowerCase() ||
+        u.name.toLowerCase().includes(cleanParamUnit) ||
+        cleanParamUnit.includes(u.name.toLowerCase())
+    );
+  }
+  if (!matchedUnit && c?.unitId) {
+    matchedUnit = units.find((u) => u.id === c!.unitId);
+  }
+
+  const unitName = paramUnitName
+    ? (matchedUnit?.name || paramUnitName)
+    : (matchedUnit?.name || "Bangalore");
+
+  const resolvedCmoRaw = resolveUnitCmoName(
+    unitName,
+    typeof params.cmoName === "string" && params.cmoName.trim() ? params.cmoName.trim() : matchedUnit?.cmoName
+  );
+  const reportingAuthority = formatReportingAuthority(resolvedCmoRaw, unitName);
+
+  const cReviewNotes = sub?.reviewNotes ?? "";
+  let specialization = typeof params.specialization === "string" ? params.specialization.trim() : "";
+  if (!specialization && cReviewNotes.includes("Allocated to ")) {
+    specialization = cReviewNotes.replace("Allocated to ", "").split(" [")[0].trim();
+  }
+  if (!specialization && c) {
+    const prefs = await db
+      .select()
+      .from(candidatePreferencesTable)
+      .where(eq(candidatePreferencesTable.candidateId, c.id));
+    if (prefs.length > 0) {
+      prefs.sort((a, b) => a.preferenceOrder - b.preferenceOrder);
+      const [topSpec] = await db
+        .select()
+        .from(specialitiesTable)
+        .where(eq(specialitiesTable.id, prefs[0]!.specialityId));
+      if (topSpec?.name) specialization = topSpec.name;
+    }
+  }
+  if (!specialization && sub?.specialization) {
+    specialization = parseSpecializationString(sub.specialization)[0] || "";
+  }
+  if (!specialization) specialization = "Vitreo Retina";
+
+  const stipendInput = params.stipend;
+  let stipendNum = 40000;
+  let stipendFormatted = "Rs 40,000";
+  if (stipendInput !== undefined && stipendInput !== null && String(stipendInput).trim() !== "") {
+    const parsed = typeof stipendInput === "number"
+      ? stipendInput
+      : Number(String(stipendInput).replace(/[^0-9]/g, ""));
+    if (/\d/.test(String(stipendInput)) && parsed >= 0) {
+      stipendNum = parsed;
+      stipendFormatted = `Rs ${parsed.toLocaleString("en-IN")}`;
+    } else {
+      stipendFormatted = String(stipendInput).trim();
+    }
+  }
+
+  const rawDur = params.duration ? Number(String(params.duration).replace(/[^0-9]/g, "")) : 0;
+  const duration = rawDur > 0 ? rawDur : (isRetinaSpecialty(specialization) ? 24 : 18);
+  const effectiveDate = (params.effectiveDate || params.start_date || "11.01.2027, Monday") as string;
+  const interviewDate = (
+    params.interviewDate ||
+    params.interview_date ||
+    (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday")
+  ) as string;
+  const inductionDate = (params.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru") as string;
+  const candidateName = (params.candidateName as string) || c?.fullName || "Tejaswini";
+  const candidateCode = (params.candidateCode as string) || c?.candidateCode || "SAV-2027-001";
+  const address = (params.address as string) || c?.address || sub?.permanentAddress || sub?.mailingAddress || "Sankara Eye Hospital Campus";
+
+  return {
+    c,
+    sub,
+    matchedUnit,
+    unitName,
+    cmoName: reportingAuthority,
+    specialization,
+    stipendNum,
+    stipendFormatted,
+    duration,
+    effectiveDate,
+    interviewDate,
+    inductionDate,
+    candidateName,
+    candidateCode,
+    address,
+  };
+}
+
 // GET /candidates/:id/offer-letter-pdf (Official Standard Format, supports id=0 on-demand)
 router.get("/candidates/:id/offer-letter-pdf", requireAuth, async (req, res) => {
   try {
     const id = Number(req.params.id);
-    let c: any = null;
-    let sub: any = null;
-    if (id > 0) {
-      const [found] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
-      c = found;
-      if (c) {
-        const [foundSub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
-        sub = foundSub;
-      }
-    }
-
-    const units = await db.select().from(unitsTable);
-    
-    // Dynamic unit resolution with query override
-    let unitName = (req.query.unitName as string) || "";
-    if (!unitName && req.query.unitId) {
-      const u = units.find((x) => x.id === Number(req.query.unitId));
-      if (u) unitName = u.name;
-    }
-    if (!unitName) {
-      const unit = c?.unitId ? units.find((u) => u.id === c.unitId) : null;
-      unitName = unit?.name || "Bangalore";
-    }
-
-    const cReviewNotes = sub?.reviewNotes ?? "";
-    let specialization = (req.query.specialization as string) || "";
-    if (!specialization) {
-      specialization = cReviewNotes.includes("Allocated to ") 
-        ? cReviewNotes.replace("Allocated to ", "").split(" [")[0] 
-        : (sub?.specialization ? parseSpecializationString(sub.specialization)[0] : "Vitreo Retina");
-    }
-
-    // Dynamic stipend with query override
-    const stipendQuery = req.query.stipend as string;
-    let stipendFormatted = "Rs 40,000 (Rupees Forty Thousand Only)";
-    if (stipendQuery) {
-      const num = Number(stipendQuery.replace(/[^0-9]/g, ""));
-      if (num > 0) {
-        stipendFormatted = `Rs ${num.toLocaleString("en-IN")}`;
-      } else {
-        stipendFormatted = stipendQuery;
-      }
-    }
-
-    const duration = req.query.duration ? Number(req.query.duration) : (isRetinaSpecialty(specialization) ? 24 : 18);
-    const effectiveDate = (req.query.effectiveDate as string) || "11.01.2027, Monday";
-    const candidateName = (req.query.candidateName as string) || c?.fullName || "Dr. Tejaswini";
-    const candidateCode = (req.query.candidateCode as string) || c?.candidateCode || "SAV-2027-001";
+    const ctx = await resolveCandidateOfferContext(id, req.query as Record<string, any>);
 
     const pdfBuffer = await generateOfferLetterPdf({
-      candidateName,
-      candidateCode,
-      specialization: specialization || "Vitreo Retina",
-      unitName,
-      cmoName: (req.query.cmoName as string) || "Dr. Kaushik Murali - Chief Medical Officer",
-      address: (req.query.address as string) || c?.address || "Sankara Eye Hospital Campus",
-      durationMonths: duration,
-      effectiveDate,
-      stipendAmount: stipendFormatted,
-      interviewDate: req.query.interviewDate as string,
-      inductionDate: (req.query.inductionDate as string) || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru",
+      candidateName: ctx.candidateName,
+      candidateCode: ctx.candidateCode,
+      specialization: ctx.specialization,
+      unitName: ctx.unitName,
+      cmoName: ctx.cmoName,
+      address: ctx.address,
+      durationMonths: ctx.duration,
+      effectiveDate: ctx.effectiveDate,
+      stipendAmount: ctx.stipendFormatted,
+      interviewDate: ctx.interviewDate,
+      inductionDate: ctx.inductionDate,
     });
 
-    const filename = `Fellowship_Offer_Letter_${candidateCode}.pdf`;
+    const filename = `Fellowship_Offer_Letter_${ctx.candidateCode}.pdf`;
+    const disposition = req.query.download === "1" ? "attachment" : "inline";
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `inline; filename="${filename}"`);
+    res.setHeader("Content-Disposition", `${disposition}; filename="${filename}"`);
     res.send(pdfBuffer);
   } catch (err: any) {
     console.error("[offer-letter-pdf] Error:", err);
@@ -2505,77 +2623,71 @@ router.post("/candidates/:id/send-call-letter", requireAuth, requireRole("super_
 router.post("/candidates/:id/send-offer-letter", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
   try {
     const id = Number(req.params.id);
-    const [c] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
-    if (!c) { res.status(404).json({ error: "Candidate not found" }); return; }
-
-    const [sub] = await db.select().from(applicationSubmissionsTable).where(eq(applicationSubmissionsTable.email, c.email));
-    const units = await db.select().from(unitsTable);
-
-    let unitName = (req.body.unitName as string) || "";
-    if (!unitName && req.body.unitId) {
-      const u = units.find((x) => x.id === Number(req.body.unitId));
-      if (u) unitName = u.name;
-    }
-    if (!unitName) {
-      const unit = c.unitId ? units.find((u) => u.id === c.unitId) : null;
-      unitName = unit?.name || "Jaipur";
+    if (!id || isNaN(id)) {
+      res.status(400).json({ error: "A registered candidate must be selected to dispatch an offer letter email." });
+      return;
     }
 
-    const cReviewNotes = sub?.reviewNotes ?? "";
-    let specialization = (req.body.specialization as string) || "";
-    if (!specialization) {
-      specialization = cReviewNotes.includes("Allocated to ") 
-        ? cReviewNotes.replace("Allocated to ", "").split(" [")[0] 
-        : (sub?.specialization ? parseSpecializationString(sub.specialization)[0] : "Cataract & IOL");
-    }
+    const ctx = await resolveCandidateOfferContext(id, (req.body || {}) as Record<string, any>);
+    if (!ctx.c) { res.status(404).json({ error: "Candidate not found" }); return; }
+    if (!ctx.c.email) { res.status(400).json({ error: "Candidate does not have an email address on record." }); return; }
 
-    const stipendBody = req.body.stipend;
-    let stipendFormatted = "Rs 40,000 (Rupees Forty Thousand Only)";
-    if (stipendBody) {
-      const num = typeof stipendBody === "number" ? stipendBody : Number(String(stipendBody).replace(/[^0-9]/g, ""));
-      if (num > 0) {
-        stipendFormatted = `Rs ${num.toLocaleString("en-IN")}`;
-      } else {
-        stipendFormatted = String(stipendBody);
-      }
+    // Persist unit allocation & specialization note if matched unit changed or submitted
+    if (ctx.matchedUnit && ctx.matchedUnit.id !== ctx.c.unitId && req.body?.persistAllocation !== false) {
+      await db.update(candidatesTable).set({ unitId: ctx.matchedUnit.id }).where(eq(candidatesTable.id, ctx.c.id));
     }
-
-    const duration = req.body.duration ? Number(String(req.body.duration).replace(/[^0-9]/g, "")) : (isRetinaSpecialty(specialization) ? 24 : 18);
-    const effectiveDate = (req.body.effectiveDate || req.body.start_date as string) || "11.01.2027, Monday";
-    const interviewDate = (req.body.interviewDate || req.body.interview_date as string) || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
 
     const pdfBuffer = await generateOfferLetterPdf({
-      candidateName: req.body.candidateName || c.fullName,
-      candidateCode: c.candidateCode,
-      specialization: specialization || "Cataract & IOL",
-      unitName,
-      cmoName: req.body.cmoName,
-      address: req.body.address || c.address,
-      durationMonths: duration,
-      effectiveDate,
-      stipendAmount: stipendFormatted,
-      interviewDate,
-      inductionDate: req.body.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru",
+      candidateName: ctx.candidateName,
+      candidateCode: ctx.candidateCode,
+      specialization: ctx.specialization,
+      unitName: ctx.unitName,
+      cmoName: ctx.cmoName,
+      address: ctx.address,
+      durationMonths: ctx.duration,
+      effectiveDate: ctx.effectiveDate,
+      stipendAmount: ctx.stipendFormatted,
+      interviewDate: ctx.interviewDate,
+      inductionDate: ctx.inductionDate,
     });
 
-    const fileName = `Fellowship_Offer_Letter_${c.candidateCode}.pdf`;
+    const fileName = `Fellowship_Offer_Letter_${ctx.candidateCode}.pdf`;
 
     const emailResult = await sendOfferLetterWithAttachment({
-      toEmail: c.email,
-      toName: c.fullName,
+      toEmail: ctx.c.email,
+      toName: ctx.candidateName,
       pdfBuffer,
       fileName,
-      specialization,
-      unitName,
+      specialization: ctx.specialization,
+      unitName: ctx.unitName,
+      cmoName: ctx.cmoName,
+      stipendFormatted: ctx.stipendFormatted,
+      durationMonths: ctx.duration,
+      effectiveDate: ctx.effectiveDate,
     });
+
+    if (emailResult.sent && ctx.sub) {
+      const existingNotes = ctx.sub.reviewNotes || "";
+      const nextNotes = existingNotes.includes("[OFFER SENT]")
+        ? existingNotes
+        : `${existingNotes ? `${existingNotes} ` : ""}[OFFER SENT]`.trim();
+      await db
+        .update(applicationSubmissionsTable)
+        .set({ reviewNotes: nextNotes })
+        .where(eq(applicationSubmissionsTable.id, ctx.sub.id));
+    }
 
     res.json({
       success: true,
       fileName,
+      unitName: ctx.unitName,
+      cmoName: ctx.cmoName,
+      specialization: ctx.specialization,
+      stipend: ctx.stipendFormatted,
       emailSent: emailResult.sent,
       message: emailResult.sent
-        ? "Offer letter dispatched by email and ready for download."
-        : "Offer letter PDF generated successfully. (Note: Email was not sent because SMTP is not configured. Download PDF directly).",
+        ? `Offer letter emailed to ${ctx.c.email} (${ctx.specialization} · ${ctx.unitName} · ${ctx.cmoName}).`
+        : (emailResult.reason || "Offer letter PDF generated, but email could not be sent. Verify SMTP Email Settings."),
     });
   } catch (err: any) {
     console.error("[send-offer-letter] Error:", err);

@@ -122,10 +122,10 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     let scoreNum: number | null = null;
     if (rawVal !== "") {
       const parsed = parseFloat(rawVal);
-      if (isNaN(parsed) || parsed < 0 || parsed > 50) {
+      if (isNaN(parsed) || parsed < 0 || parsed > 40) {
         toast({
           title: "Invalid Score",
-          description: "MCQ score must be a number between 0 and 50 marks.",
+          description: "MCQ score must be a number between 0 and 40 marks (no negative marking).",
           variant: "destructive",
         });
         return;
@@ -147,11 +147,11 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
         updates.push({ candidateId: cid, mcqScore: null });
       } else {
         const parsed = parseFloat(rawVal);
-        if (isNaN(parsed) || parsed < 0 || parsed > 50) {
+        if (isNaN(parsed) || parsed < 0 || parsed > 40) {
           const cand = candidates.find((c) => c.id === cid);
           toast({
             title: "Invalid Score Detected",
-            description: `Score for ${cand?.fullName || `Candidate #${cid}`} must be between 0 and 50.`,
+            description: `Score for ${cand?.fullName || `Candidate #${cid}`} must be between 0 and 40 (no negative marking).`,
             variant: "destructive",
           });
           return;
@@ -179,6 +179,22 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     }
     return Array.from(set);
   };
+
+  const matchesSpecialityName = (c: Candidate, specName: string): boolean => {
+    const cSpecs = getCandidateSpecs(c).map((s) => s.toLowerCase().trim());
+    const target = specName.toLowerCase().trim();
+    return cSpecs.some((s) => s === target || s.includes(target) || target.includes(s));
+  };
+
+  // Count per speciality for separate tabs
+  const specCounts = useMemo(() => {
+    const active = candidates.filter((c) => c.status !== "rejected");
+    const counts: Record<string, number> = { all: active.length };
+    for (const sp of specialities) {
+      counts[sp.name] = active.filter((c) => matchesSpecialityName(c, sp.name)).length;
+    }
+    return counts;
+  }, [candidates, specialities]);
 
   // Filtered and sorted candidate list
   const filteredList = useMemo(() => {
@@ -257,7 +273,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
 
   // Export to CSV
   const handleExportCsv = () => {
-    const headers = ["Roll_No", "Candidate_Name", "Specialities", "Email", "Phone", "MCQ_Score_Max_50", "Status"];
+    const headers = ["Roll_No", "Candidate_Name", "Specialities", "Email", "Phone", "MCQ_Score_Max_40", "Status"];
     const rows = filteredList.map((c) => [
       `"${c.candidateCode || ""}"`,
       `"${c.fullName || ""}"`,
@@ -272,7 +288,8 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `SAV_MCQ_Marks_Sheet_${new Date().toISOString().slice(0, 10)}.csv`);
+    const specSuffix = selectedSpec !== "all" ? `_${selectedSpec.replace(/[^a-zA-Z0-9]/g, "_")}` : "";
+    link.setAttribute("download", `SAV_MCQ_Marks${specSuffix}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -348,7 +365,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
               <Sparkles className="h-3 w-3 text-indigo-600" /> Average MCQ
             </span>
             <p className="text-2xl font-black text-indigo-700 font-mono">{stats.avg}</p>
-            <span className="text-[10px] text-indigo-600/80 font-semibold">Out of 50.0 marks</span>
+            <span className="text-[10px] text-indigo-600/80 font-semibold">Out of 40.0 (No neg. marking)</span>
           </CardContent>
         </Card>
 
@@ -437,6 +454,48 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
             </div>
           </div>
 
+          {/* Separate Speciality List Tabs */}
+          {specialities.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-black uppercase tracking-widest text-slate-400 block">
+                Separate Speciality Lists (Click tab to view &amp; enter marks per speciality)
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap pb-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSpec("all")}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                    selectedSpec === "all"
+                      ? "bg-[#000080] text-white border-[#000080] shadow-xs"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <span>All Applicants</span>
+                  <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black ${selectedSpec === "all" ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}>
+                    {specCounts.all ?? 0}
+                  </span>
+                </button>
+                {specialities.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setSelectedSpec(s.name)}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                      selectedSpec === s.name
+                        ? "bg-orange-600 text-white border-orange-700 shadow-xs"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span>{s.name}</span>
+                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-black ${selectedSpec === s.name ? "bg-white/20 text-white" : "bg-white text-slate-600"}`}>
+                      {specCounts[s.name] ?? 0}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Quick instructions bar */}
           <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl flex items-center justify-between text-xs text-blue-900 font-medium">
             <div className="flex items-center gap-2">
@@ -444,7 +503,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                 <HelpCircle className="h-3.5 w-3.5" />
               </span>
               <span>
-                Enter candidate MCQ entrance score (out of 50.0). Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">Enter</kbd> or <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">↓ Down Arrow</kbd> to jump directly to the next row.
+                Enter candidate MCQ entrance score (<strong>0 – 40 marks, no negative marking</strong>). Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">Enter</kbd> or <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">↓ Down Arrow</kbd> to jump directly to the next row.
               </span>
             </div>
             {dirty.size > 0 && (
@@ -485,7 +544,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     <th className="py-3 px-4 w-28">Roll No</th>
                     <th className="py-3 px-4">Candidate Name</th>
                     <th className="py-3 px-4">Applied Speciality</th>
-                    <th className="py-3 px-4 w-48 text-center">MCQ Score (/50)</th>
+                    <th className="py-3 px-4 w-52 text-center">MCQ Score (/40)</th>
                     <th className="py-3 px-4 w-32 text-center">Status</th>
                     <th className="py-3 px-4 w-24 text-right">Action</th>
                   </tr>
@@ -498,7 +557,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     const specs = getCandidateSpecs(c);
                     const hasValidNum = currentVal !== "" && !isNaN(parseFloat(currentVal));
                     const numVal = hasValidNum ? parseFloat(currentVal) : null;
-                    const isOutOfBounds = numVal !== null && (numVal < 0 || numVal > 50);
+                    const isOutOfBounds = numVal !== null && (numVal < 0 || numVal > 40);
 
                     return (
                       <tr
@@ -553,10 +612,11 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                               <Input
                                 ref={(el) => { inputRefs.current[c.id] = el; }}
                                 type="number"
+                                inputMode="decimal"
                                 min={0}
-                                max={50}
+                                max={40}
                                 step={0.5}
-                                placeholder="0.0 - 50.0"
+                                placeholder="0 - 40"
                                 value={currentVal}
                                 onChange={(e) => handleMarkChange(c.id, e.target.value)}
                                 onKeyDown={(e) => handleKeyDown(e, idx, c.id)}
@@ -565,7 +625,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                                     handleSaveSingle(c.id);
                                   }
                                 }}
-                                className={`h-10 text-center font-mono font-black text-sm rounded-xl transition-all shadow-inner ${
+                                className={`h-11 pr-9 text-center font-mono font-black text-sm rounded-xl transition-all shadow-inner ${
                                   isOutOfBounds
                                     ? "border-red-400 bg-red-50 text-red-700 focus:ring-red-500"
                                     : isDirty
@@ -575,13 +635,13 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                                     : "border-slate-200 bg-white text-slate-800"
                                 }`}
                               />
-                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
-                                /50
+                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
+                                /40
                               </span>
                             </div>
                           </div>
                           {isOutOfBounds && (
-                            <p className="text-[10px] font-bold text-red-600 text-center mt-1">Must be 0 – 50</p>
+                            <p className="text-[10px] font-bold text-red-600 text-center mt-1">Must be 0 – 40</p>
                           )}
                         </td>
 

@@ -53,6 +53,13 @@ function cleanDoctorName(rawName: string | null | undefined): string {
   return rawName.replace(/^(?:\s*(?:dr\.?|doctor)\s*)+/gi, "").trim();
 }
 
+function adjustNumericMark(currentVal: string, delta: number, maxVal: number): string {
+  const parsed = parseFloat(currentVal);
+  const base = Number.isFinite(parsed) ? parsed : 0;
+  const clamped = Math.max(0, Math.min(maxVal, Math.round((base + delta) * 10) / 10));
+  return Number.isInteger(clamped) ? String(clamped) : clamped.toFixed(1);
+}
+
 export function CandidateExamDialog({ 
   candidateId, 
   open, 
@@ -69,6 +76,7 @@ export function CandidateExamDialog({
   const qc = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<"profile" | "qualifications" | "clinical" | "lors" | "form">("profile");
+  const [mobilePane, setMobilePane] = useState<"score" | "dossier">("score");
   const [seatMatrixOpen, setSeatMatrixOpen] = useState(false);
   const [photoLoadFailed, setPhotoLoadFailed] = useState(false);
   
@@ -94,6 +102,7 @@ export function CandidateExamDialog({
   // Populate decision & remarks when candidate details load
   useEffect(() => {
     setPhotoLoadFailed(false);
+    setMobilePane("score");
     if (candidate) {
       setDecisionStatus(candidate.status || "interview_completed");
       setSelectedUnitId(candidate.unitId || null);
@@ -218,8 +227,9 @@ export function CandidateExamDialog({
     if (!candidateId) return;
     try {
       toast({ title: "Generating Offer Letter...", description: `Preparing official Fellowship Admission Letter for ${candidate?.fullName}` });
-      const res = await fetch(`/api/candidates/${candidateId}/offer-letter-pdf?token=${token}`, {
-        headers: { Authorization: `Bearer ${token}` }
+      const unitParam = selectedUnitId ? `&unitId=${selectedUnitId}` : "";
+      const res = await fetch(`/api/candidates/${candidateId}/offer-letter-pdf?download=1${unitParam}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) {
         const errJson = await res.json().catch(() => null);
@@ -229,7 +239,7 @@ export function CandidateExamDialog({
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Fellowship_Offer_Letter_${candidate?.fullName?.replace(/\s+/g, "_") || candidateId}.pdf`;
+      a.download = `Fellowship_Offer_Letter_${candidate?.candidateCode || candidate?.fullName?.replace(/\s+/g, "_") || candidateId}.pdf`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);
@@ -464,10 +474,39 @@ export function CandidateExamDialog({
             <p className="font-bold text-sm">Loading Candidate Examination Dossier...</p>
           </div>
         ) : (
-          <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 overflow-hidden min-h-0">
+          <div className="flex-1 flex flex-col overflow-hidden min-h-0">
+            {/* Tablet / Mobile Sticky Pane Switcher (< lg) */}
+            <div className="lg:hidden grid grid-cols-2 gap-2 p-2.5 bg-slate-100 border-b border-slate-200 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobilePane("score")}
+                className={`min-h-[46px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+                  mobilePane === "score"
+                    ? "bg-orange-600 text-white shadow-sm"
+                    : "bg-white text-slate-700 border border-slate-200"
+                }`}
+              >
+                <Star className="h-4 w-4" />
+                1. Enter Score
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane("dossier")}
+                className={`min-h-[46px] px-3 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+                  mobilePane === "dossier"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-white text-slate-700 border border-slate-200"
+                }`}
+              >
+                <FileText className="h-4 w-4" />
+                2. Candidate Dossier
+              </button>
+            </div>
+
+            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 overflow-y-auto lg:overflow-hidden min-h-0">
             
             {/* LEFT COLUMN: VIEW-ONLY APPLICATION DETAILS (7 cols) */}
-            <div className="lg:col-span-7 border-r border-slate-200 bg-slate-50/70 flex flex-col overflow-hidden">
+            <div className={`${mobilePane === "dossier" ? "flex" : "hidden"} lg:flex lg:col-span-7 border-r border-slate-200 bg-slate-50/70 flex-col overflow-hidden min-h-0`}>
               
               {/* CANDIDATE PHOTOGRAPH & IDENTITY HERO SECTION */}
               <div className="p-4 bg-gradient-to-br from-white to-slate-50 border-b border-slate-200 shrink-0">
@@ -580,20 +619,20 @@ export function CandidateExamDialog({
               {/* Tab Navigation */}
               <div className="p-3 border-b border-slate-200 bg-white shrink-0">
                 <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="w-full">
-                  <TabsList className="grid grid-cols-5 h-9 bg-slate-100 p-1 rounded-xl">
-                    <TabsTrigger value="profile" className="text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
+                  <TabsList className="grid grid-cols-5 min-h-[44px] h-auto bg-slate-100 p-1 rounded-xl">
+                    <TabsTrigger value="profile" className="min-h-[38px] text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
                       Profile
                     </TabsTrigger>
-                    <TabsTrigger value="qualifications" className="text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
+                    <TabsTrigger value="qualifications" className="min-h-[38px] text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
                       Academic
                     </TabsTrigger>
-                    <TabsTrigger value="clinical" className="text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
+                    <TabsTrigger value="clinical" className="min-h-[38px] text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
                       Clinical Skills
                     </TabsTrigger>
-                    <TabsTrigger value="lors" className="text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
+                    <TabsTrigger value="lors" className="min-h-[38px] text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
                       LORs & Docs
                     </TabsTrigger>
-                    <TabsTrigger value="form" className="text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
+                    <TabsTrigger value="form" className="min-h-[38px] text-[11px] font-bold rounded-lg data-[state=active]:bg-white data-[state=active]:text-slate-900">
                       Form View
                     </TabsTrigger>
                   </TabsList>
@@ -1250,7 +1289,7 @@ export function CandidateExamDialog({
             </div>
 
             {/* RIGHT COLUMN: INTERVIEW ASSESSMENT & SELECTION PANEL (5 cols) */}
-            <div className="lg:col-span-5 bg-white flex flex-col overflow-hidden border-l border-slate-200">
+            <div className={`${mobilePane === "score" ? "flex" : "hidden"} lg:flex lg:col-span-5 bg-white flex-col overflow-hidden min-h-0 border-l border-slate-200`}>
               <div className="p-4 border-b border-slate-200 bg-slate-50/80 shrink-0 flex items-center justify-between">
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1314,37 +1353,80 @@ export function CandidateExamDialog({
                         )}
                       </div>
 
-                      {/* Score Input with quick chips */}
-                      <div className="space-y-2 pt-2 border-t border-amber-200">
-                        <Label className="text-[11px] font-black text-amber-900 uppercase tracking-wider block">
-                          Enter Station Mark (0.0 – 10.0 Marks)
-                        </Label>
-                        <div className="flex items-center gap-3">
+                      {/* Score Input with touch steppers & quick chips */}
+                      <div className="space-y-3 pt-2 border-t border-amber-200">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px] font-black text-amber-900 uppercase tracking-wider">
+                            Enter Station Mark (0.0 – 10.0 Marks)
+                          </Label>
+                          <span className="text-xs font-black text-amber-800">/ 10 Marks</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {marksEntryEnabled && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setPsychometricScore(adjustNumericMark(psychometricScore, -1, 10))}
+                                className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                              >
+                                -1
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setPsychometricScore(adjustNumericMark(psychometricScore, -0.5, 10))}
+                                className="min-h-[48px] min-w-[52px] px-2.5 rounded-xl font-black text-sm border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                              >
+                                -0.5
+                              </Button>
+                            </>
+                          )}
                           <Input
                             type="number"
+                            inputMode="decimal"
                             min="0"
                             max="10"
                             step="0.5"
-                            placeholder="e.g. 8.5"
+                            placeholder="0–10"
                             value={psychometricScore}
                             onChange={(e) => setPsychometricScore(e.target.value)}
-                            className="h-12 w-36 rounded-xl text-xl font-black font-mono border-amber-400 bg-white text-amber-950 text-center shadow-inner focus:ring-amber-500"
+                            className="h-14 w-28 rounded-xl text-2xl font-black font-mono border-2 border-amber-400 bg-white text-amber-950 text-center shadow-inner focus:ring-amber-500 flex-1 min-w-[96px]"
                             disabled={!marksEntryEnabled}
                           />
-                          <span className="text-sm font-black text-amber-800">/ 10 Marks</span>
+                          {marksEntryEnabled && (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setPsychometricScore(adjustNumericMark(psychometricScore, 0.5, 10))}
+                                className="min-h-[48px] min-w-[52px] px-2.5 rounded-xl font-black text-sm border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                              >
+                                +0.5
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => setPsychometricScore(adjustNumericMark(psychometricScore, 1, 10))}
+                                className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
+                              >
+                                +1
+                              </Button>
+                            </>
+                          )}
                         </div>
 
                         {/* Quick Preset Buttons */}
                         {marksEntryEnabled && (
-                          <div className="pt-2">
-                            <span className="text-[10px] font-bold text-amber-850 uppercase block mb-1.5">Quick Score Presets:</span>
-                            <div className="flex flex-wrap gap-1.5">
+                          <div className="pt-1">
+                            <span className="text-[10px] font-bold text-amber-850 uppercase block mb-1.5">Quick Tap Presets:</span>
+                            <div className="grid grid-cols-5 gap-2">
                               {["5.0", "6.0", "6.5", "7.0", "7.5", "8.0", "8.5", "9.0", "9.5", "10.0"].map((preset) => (
                                 <button
                                   key={preset}
                                   type="button"
                                   onClick={() => setPsychometricScore(preset)}
-                                  className={`px-3 py-1 rounded-xl text-xs font-mono font-black border transition-all ${
+                                  className={`min-h-[44px] px-2 py-1.5 rounded-xl text-sm font-mono font-black border transition-all ${
                                     psychometricScore === preset
                                       ? "bg-amber-600 text-white border-amber-700 shadow-xs"
                                       : "bg-white text-amber-900 border-amber-200 hover:bg-amber-100"
@@ -1612,22 +1694,61 @@ export function CandidateExamDialog({
                               </div>
 
                               {/* Specialty Interview Marks Input (Max 50) */}
-                              <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+                              <div className="space-y-3 pt-2 border-t border-slate-200/80">
                                 <div className="flex items-center justify-between">
                                   <Label className="text-[11px] font-black uppercase tracking-wider text-slate-700">
                                     Specialty Viva Score (Max 50 Marks)
                                   </Label>
-                                  <span className="text-[10px] font-semibold text-slate-500">
-                                    Consensus Mark
+                                  <span className="text-xs font-black text-indigo-700">
+                                    / 50 Marks
                                   </span>
                                 </div>
-                                <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {marksEntryEnabled && (
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => {
+                                          setSpecialityMarks(prev => ({
+                                            ...prev,
+                                            [spec.specialityId]: {
+                                              ...prev[spec.specialityId],
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -1, 50),
+                                              remarks: prev[spec.specialityId]?.remarks || "",
+                                            },
+                                          }));
+                                        }}
+                                        className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                                      >
+                                        -1
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => {
+                                          setSpecialityMarks(prev => ({
+                                            ...prev,
+                                            [spec.specialityId]: {
+                                              ...prev[spec.specialityId],
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -0.5, 50),
+                                              remarks: prev[spec.specialityId]?.remarks || "",
+                                            },
+                                          }));
+                                        }}
+                                        className="min-h-[48px] min-w-[52px] px-2.5 rounded-xl font-black text-sm border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                                      >
+                                        -0.5
+                                      </Button>
+                                    </>
+                                  )}
                                   <Input
                                     type="number"
+                                    inputMode="decimal"
                                     min="0"
                                     max="50"
-                                    step="1"
-                                    placeholder="Marks / 50"
+                                    step="0.5"
+                                    placeholder="0–50"
                                     value={current.score}
                                     onChange={(e) => {
                                       const val = e.target.value;
@@ -1636,36 +1757,73 @@ export function CandidateExamDialog({
                                         [spec.specialityId]: { ...prev[spec.specialityId], score: val, remarks: prev[spec.specialityId]?.remarks || "" }
                                       }));
                                     }}
-                                    className="h-10 w-28 rounded-xl text-base font-black font-mono border-slate-300 bg-white text-slate-900 text-center shadow-inner focus:ring-indigo-500"
+                                    className="h-14 w-28 flex-1 min-w-[96px] rounded-xl text-2xl font-black font-mono border-2 border-indigo-300 bg-white text-slate-900 text-center shadow-inner focus:ring-indigo-500"
                                     disabled={!marksEntryEnabled}
                                   />
-                                  <span className="text-xs font-black text-slate-500">/ 50 Marks</span>
-
-                                  {/* Quick Score Chips */}
                                   {marksEntryEnabled && (
-                                    <div className="flex items-center gap-1 flex-wrap pl-2 border-l border-slate-200">
-                                      {[30, 35, 38, 40, 42, 45, 48, 50].map((preset) => (
-                                        <button
-                                          key={preset}
-                                          type="button"
-                                          onClick={() => {
-                                            setSpecialityMarks(prev => ({
-                                              ...prev,
-                                              [spec.specialityId]: { ...prev[spec.specialityId], score: String(preset), remarks: prev[spec.specialityId]?.remarks || "" }
-                                            }));
-                                          }}
-                                          className={`px-2 py-0.5 rounded-lg text-[11px] font-mono font-bold border transition-all ${
-                                            current.score === String(preset)
-                                              ? "bg-indigo-600 text-white border-indigo-700 shadow-2xs"
-                                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
-                                          }`}
-                                        >
-                                          {preset}
-                                        </button>
-                                      ))}
-                                    </div>
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => {
+                                          setSpecialityMarks(prev => ({
+                                            ...prev,
+                                            [spec.specialityId]: {
+                                              ...prev[spec.specialityId],
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 0.5, 50),
+                                              remarks: prev[spec.specialityId]?.remarks || "",
+                                            },
+                                          }));
+                                        }}
+                                        className="min-h-[48px] min-w-[52px] px-2.5 rounded-xl font-black text-sm border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                                      >
+                                        +0.5
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => {
+                                          setSpecialityMarks(prev => ({
+                                            ...prev,
+                                            [spec.specialityId]: {
+                                              ...prev[spec.specialityId],
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 1, 50),
+                                              remarks: prev[spec.specialityId]?.remarks || "",
+                                            },
+                                          }));
+                                        }}
+                                        className="min-h-[48px] min-w-[48px] px-2.5 rounded-xl font-black text-sm border-slate-300 bg-white text-slate-800 hover:bg-slate-100"
+                                      >
+                                        +1
+                                      </Button>
+                                    </>
                                   )}
                                 </div>
+
+                                {/* Quick Score Chips */}
+                                {marksEntryEnabled && (
+                                  <div className="grid grid-cols-4 gap-2 pt-1">
+                                    {[30, 35, 38, 40, 42, 45, 48, 50].map((preset) => (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        onClick={() => {
+                                          setSpecialityMarks(prev => ({
+                                            ...prev,
+                                            [spec.specialityId]: { ...prev[spec.specialityId], score: String(preset), remarks: prev[spec.specialityId]?.remarks || "" }
+                                          }));
+                                        }}
+                                        className={`min-h-[44px] px-2 py-1.5 rounded-xl text-sm font-mono font-black border transition-all ${
+                                          current.score === String(preset)
+                                            ? "bg-indigo-600 text-white border-indigo-700 shadow-2xs"
+                                            : "bg-white text-slate-700 border-slate-200 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        {preset}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
 
                               <Textarea
@@ -1752,6 +1910,16 @@ export function CandidateExamDialog({
                           <Award className="h-3.5 w-3.5 text-purple-600" /> Offer Letter PDF
                         </Button>
                       </div>
+                      {candidateId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => { window.location.assign(`/letters?tab=offer_letters&candidateId=${candidateId}`); }}
+                          className="w-full h-9 text-xs font-bold rounded-xl bg-[#0b4a8f] hover:bg-[#08386b] text-white justify-center gap-2"
+                        >
+                          <Mail className="h-3.5 w-3.5" /> Configure Speciality / Stipend &amp; Email Offer Letter
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1759,18 +1927,18 @@ export function CandidateExamDialog({
               </div>
 
               {/* Bottom Action Footer */}
-              <div className="p-4 border-t border-slate-200 bg-slate-50 shrink-0 flex items-center justify-between">
+              <div className="p-4 border-t border-slate-200 bg-slate-50 shrink-0 flex items-center justify-between gap-3">
                 <Button
                   variant="outline"
                   onClick={onClose}
-                  className="rounded-xl h-11 px-5 font-bold text-xs"
+                  className="rounded-xl min-h-[48px] px-5 font-bold text-xs"
                 >
                   Close
                 </Button>
                 <Button
                   onClick={() => saveDecisionMutation.mutate()}
                   disabled={saveDecisionMutation.isPending}
-                  className="rounded-xl h-11 px-6 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-wider gap-2 shadow-sm"
+                  className="rounded-xl min-h-[48px] flex-1 sm:flex-initial px-6 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-wider gap-2 shadow-sm"
                 >
                   {saveDecisionMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -1782,6 +1950,7 @@ export function CandidateExamDialog({
               </div>
             </div>
 
+            </div>
           </div>
         )}
       </DialogContent>

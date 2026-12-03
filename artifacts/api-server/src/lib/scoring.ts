@@ -308,7 +308,7 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
         }
       }
 
-      // Sum raw scores directly to get final total score (out of 110)
+      // Sum raw scores directly to get final total score (MCQ 40 + Mind Matters 10 + Viva 50 = 100)
       const specTotalScore = mcqScore + psychoScore + avgInterview;
 
       specialityScores[p.specialityId] = specTotalScore;

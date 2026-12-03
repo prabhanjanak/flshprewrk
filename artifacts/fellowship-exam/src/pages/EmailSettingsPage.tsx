@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
+import { canManageSmtpSettings } from "../lib/utils";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -20,6 +22,8 @@ import {
 } from "lucide-react";
 
 export default function EmailSettingsPage() {
+  const { user } = useAuth();
+  const hasSmtpAccess = canManageSmtpSettings(user);
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [testEmail, setTestEmail] = useState("");
@@ -27,6 +31,7 @@ export default function EmailSettingsPage() {
   const { data: settings, isLoading } = useQuery({
     queryKey: ["email-settings"],
     queryFn: () => api.get<any>("/settings/email"),
+    enabled: hasSmtpAccess,
   });
 
   const saveMutation = useMutation({
@@ -44,6 +49,21 @@ export default function EmailSettingsPage() {
     onError: (e: Error) => toast({ title: "Test Failed", description: e.message, variant: "destructive" }),
   });
 
+  if (!hasSmtpAccess) {
+    return (
+      <div className="p-8 max-w-xl mx-auto">
+        <Card className="border-amber-200 bg-amber-50/40">
+          <CardHeader>
+            <CardTitle className="text-base text-amber-950">Restricted Access</CardTitle>
+            <CardDescription className="text-amber-900/80">
+              SMTP configuration can only be viewed or updated by Prabhanjan (prabhanjan@sankaraeye.com) and Saravanan (saravanan@sankaraeye.com).
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
   if (isLoading) return <div className="p-8 text-center"><Loader2 className="h-8 w-8 animate-spin mx-auto text-primary" /></div>;
 
   const handleSave = (e: React.FormEvent<HTMLFormElement>) => {
@@ -53,6 +73,9 @@ export default function EmailSettingsPage() {
     // Convert switch values
     data.useSsl = fd.get("useSsl") === "on";
     data.enabled = fd.get("enabled") === "on";
+    if (!data.pass || !String(data.pass).trim()) {
+      delete data.pass;
+    }
     saveMutation.mutate(data);
   };
 
@@ -74,7 +97,7 @@ export default function EmailSettingsPage() {
         </div>
       </div>
 
-      <form onSubmit={handleSave} className="space-y-6">
+      <form key={settings?.updatedAt || settings?.host || "smtp-form"} onSubmit={handleSave} className="space-y-6">
         <Card className="shadow-sm border-slate-200">
           <CardHeader>
             <div className="flex items-center gap-2">

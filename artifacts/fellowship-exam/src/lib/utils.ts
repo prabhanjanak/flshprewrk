@@ -5,6 +5,18 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+export const SMTP_ADMIN_EMAILS = [
+  "prabhanjan@sankaraeye.com",
+  "saravanan@sankaraeye.com",
+] as const;
+
+export function canManageSmtpSettings(
+  user?: { email?: string | null; role?: string | null } | null,
+): boolean {
+  const email = (user?.email ?? "").trim().toLowerCase();
+  return (SMTP_ADMIN_EMAILS as readonly string[]).includes(email);
+}
+
 /**
  * Extracts the `/objects/...` path from a URL (relative or absolute).
  * Returns null if the URL is an external link not matching the secure storage path pattern.

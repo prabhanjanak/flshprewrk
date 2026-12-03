@@ -109,6 +109,7 @@ async function createAllTables(): Promise<void> {
       name TEXT NOT NULL,
       city TEXT,
       location TEXT,
+      cmo_name TEXT,
       is_mock BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -239,9 +240,9 @@ async function createAllTables(): Promise<void> {
       timing TEXT NOT NULL,
       venue TEXT NOT NULL DEFAULT 'SEH, Bangalore',
       program_id INTEGER NOT NULL REFERENCES programs(id),
-      mcq_total_marks REAL NOT NULL DEFAULT 50,
-      psychometric_total_marks REAL NOT NULL DEFAULT 50,
-      interview_total_marks REAL NOT NULL DEFAULT 100,
+      mcq_total_marks REAL NOT NULL DEFAULT 40,
+      psychometric_total_marks REAL NOT NULL DEFAULT 10,
+      interview_total_marks REAL NOT NULL DEFAULT 50,
       is_mock BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
@@ -684,6 +685,9 @@ async function synchronizeColumns(): Promise<void> {
   logger.info("[DB-BOOTSTRAP] Synchronizing table columns (ADD COLUMN IF NOT EXISTS)...");
 
   const columnMigrations = [
+    // units
+    "ALTER TABLE units ADD COLUMN IF NOT EXISTS cmo_name TEXT",
+
     // users
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS salutation TEXT",
@@ -781,7 +785,7 @@ async function synchronizeColumns(): Promise<void> {
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS segment TEXT",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS venue TEXT NOT NULL DEFAULT 'SEH, Bangalore'",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS program_id INTEGER NOT NULL DEFAULT 1 REFERENCES programs(id)",
-    "ALTER TABLE batches ADD COLUMN IF NOT EXISTS mcq_total_marks REAL NOT NULL DEFAULT 50",
+    "ALTER TABLE batches ADD COLUMN IF NOT EXISTS mcq_total_marks REAL NOT NULL DEFAULT 40",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS psychometric_total_marks REAL NOT NULL DEFAULT 50",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS interview_total_marks REAL NOT NULL DEFAULT 100",
     "ALTER TABLE batches ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
@@ -929,7 +933,7 @@ async function seedAndHealBaselineData(): Promise<void> {
     }
   }
 
-  // Base Units (All 13 official units)
+  // Base Units (All 13 official Seat Matrix units — CMOs configured by admin in Health Units)
   const baseUnits = [
     { name: "Anand", city: "Anand", location: "Anand, Gujarat" },
     { name: "Bangalore", city: "Bangalore", location: "Kundanahalli, Bangalore, Karnataka" },
@@ -942,7 +946,7 @@ async function seedAndHealBaselineData(): Promise<void> {
     { name: "Krishnankoil", city: "Krishnankoil", location: "Krishnankoil, Tamil Nadu" },
     { name: "Ludhiana", city: "Ludhiana", location: "Ludhiana, Punjab" },
     { name: "Panvel", city: "Panvel", location: "Panvel, Maharashtra" },
-    { name: "Shimoga", city: "Shimoga", location: "Shimoga, Karnataka" },
+    { name: "Shimoga", city: "Shimoga", location: "Harige, Sagar Road, Shimoga, Karnataka" },
     { name: "Varanasi", city: "Varanasi", location: "Varanasi, Uttar Pradesh" },
   ];
 
@@ -1229,6 +1233,40 @@ async function seedAndHealBaselineData(): Promise<void> {
   const [timeoutSetting] = await db.select().from(globalSettingsTable).where(eq(globalSettingsTable.key, "session_inactivity_timeout"));
   if (!timeoutSetting) {
     await db.insert(globalSettingsTable).values({ key: "session_inactivity_timeout", value: "30" });
+  }
+
+  // Zoho SMTP Institutional Email Defaults
+  try {
+    const emailRows = (await db.execute(sql`SELECT id, enabled, host, "user" FROM email_settings LIMIT 1`)).rows as Array<Record<string, any>>;
+    if (emailRows.length === 0) {
+      await db.execute(sql`
+        INSERT INTO email_settings (enabled, host, port, "user", pass, use_ssl, from_name, from_email)
+        VALUES (TRUE, 'smtp.zoho.com', '465', 'is.support@sankaraeye.com', '3fKebcsUWLWr', TRUE, 'Sankara Academy of Vision', 'is.support@sankaraeye.com')
+      `);
+      logger.info("[DB-BOOTSTRAP] Seeded institutional Zoho SMTP email_settings (is.support@sankaraeye.com).");
+    } else {
+      const existingEmail = emailRows[0];
+      const existingHost = String(existingEmail?.host || "").trim();
+      const existingUser = String(existingEmail?.user || "").trim();
+      if (!existingHost || !existingUser || existingUser.includes("your-email")) {
+        await db.execute(sql`
+          UPDATE email_settings
+          SET enabled = TRUE,
+              host = 'smtp.zoho.com',
+              port = '465',
+              "user" = 'is.support@sankaraeye.com',
+              pass = '3fKebcsUWLWr',
+              use_ssl = TRUE,
+              from_name = 'Sankara Academy of Vision',
+              from_email = 'is.support@sankaraeye.com',
+              updated_at = NOW()
+          WHERE id = ${existingEmail.id}
+        `);
+        logger.info("[DB-BOOTSTRAP] Synchronized Zoho SMTP credentials (smtp.zoho.com:465 SSL).");
+      }
+    }
+  } catch (err: any) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Notice on Zoho SMTP email_settings seed");
   }
 
   // Candidate Data Compatibility Healing
