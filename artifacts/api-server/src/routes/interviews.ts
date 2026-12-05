@@ -73,7 +73,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
                ELSE 'pending'
              END as queue_status,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score,
+             c.psychometric_score, c.mcq_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -93,7 +93,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       qRows = (await db.execute(sql`
         SELECT pq.id as queue_id, pq.candidate_id, pq.status as queue_status, pq.queue_position,
                c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-               c.psychometric_score,
+               c.psychometric_score, c.mcq_score,
                sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
         FROM panel_queue pq
         JOIN candidates c ON c.id = pq.candidate_id
@@ -113,7 +113,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     const prefRows = (await db.execute(sql`
       SELECT DISTINCT c.id as candidate_id, c.id as queue_id, 'pending' as queue_status, 9999 as queue_position,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score,
+             c.psychometric_score, c.mcq_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -170,7 +170,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     queueEntries = (await db.execute(sql`
       SELECT DISTINCT c.id as candidate_id, c.id as queue_id, 'pending' as queue_status,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score,
+             c.psychometric_score, c.mcq_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url, c.created_at
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -186,8 +186,8 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     `)).rows as Array<Record<string, unknown>>;
   }
 
-  // Load all scores, Mind Matter doctor IDs, and candidate preferences so Viva/MM never collide and 07/08 date filtering works across all specialities
-  const [allScores, mmPanelDocs, allPrefSpecs, allAppSpecs] = await Promise.all([
+  // Load all scores, Mind Matter doctor IDs, MCQ fallbacks, and candidate preferences so Viva/MM never collide and 07/08 date filtering works across all specialities
+  const [allScores, mmPanelDocs, allPrefSpecs, allAppSpecs, mcqAttemptRows, batchMcqRows] = await Promise.all([
     db.select().from(interviewScoresTable),
     db.execute(sql`
       SELECT ipm.doctor_id FROM interview_panel_members ipm
@@ -204,7 +204,30 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       FROM applications a
       JOIN specialities s ON s.id = a.speciality_id
     `),
+    db.execute(sql`
+      SELECT ea.candidate_id, AVG(ea.score)::double precision as avg_mcq
+      FROM exam_attempts ea
+      JOIN exams e ON e.id = ea.exam_id
+      WHERE e.kind = 'mcq' AND ea.submitted_at IS NOT NULL AND ea.score IS NOT NULL
+      GROUP BY ea.candidate_id
+    `),
+    db.execute(sql`
+      SELECT candidate_id, mcq_score
+      FROM batch_candidates
+      WHERE mcq_score IS NOT NULL
+    `),
   ]);
+  const mcqAttemptMap = new Map<number, number>();
+  for (const r of mcqAttemptRows.rows as Array<{ candidate_id: number; avg_mcq: number }>) {
+    if (r.avg_mcq != null && !isNaN(Number(r.avg_mcq))) {
+      mcqAttemptMap.set(Number(r.candidate_id), Math.round(Number(r.avg_mcq) * 10) / 10);
+    }
+  }
+  const batchMcqMap = new Map<number, number>();
+  for (const r of batchMcqRows.rows as Array<{ candidate_id: number; mcq_score: unknown }>) {
+    const val = Number(r.mcq_score);
+    if (!isNaN(val)) batchMcqMap.set(Number(r.candidate_id), val);
+  }
   const candSpecsMap = new Map<number, Set<string>>();
   const addCandSpec = (cid: number, name: unknown) => {
     if (!name || !String(name).trim()) return;
@@ -294,11 +317,17 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       }
     }
 
+    const rawMcq = q["mcq_score"] != null && q["mcq_score"] !== "" ? Number(q["mcq_score"]) : null;
+    const mcqScore = rawMcq != null && !isNaN(rawMcq)
+      ? rawMcq
+      : (mcqAttemptMap.get(candidateId) ?? batchMcqMap.get(candidateId) ?? null);
+
     return {
       id: Number(q["queue_id"] ?? candidateId),
       candidateId,
       candidateName: String(q["full_name"] ?? ""),
       candidateCode: String(q["candidate_code"] ?? ""),
+      mcqScore,
       specialityId,
       specialityName: activePanel?.speciality_name ?? (allSpecsForCand.length > 0 ? allSpecsForCand.join(", ") : (activePanel?.panel_name ?? "Fellowship Specialty")),
       candidateExamDates: Array.from(candDateSet),

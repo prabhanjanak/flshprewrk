@@ -404,6 +404,9 @@ export function CandidateExamDialog({
                     {candidate.unitName}
                   </Badge>
                 )}
+                <Badge className="bg-sky-500/25 text-sky-200 border border-sky-400/40 font-mono text-xs font-black px-2.5 py-0.5">
+                  MCQ: {candidate?.mcqScore !== null && candidate?.mcqScore !== undefined ? `${candidate.mcqScore} / 40` : "—"}
+                </Badge>
               </div>
               <p className="text-xs text-slate-300 font-medium mt-0.5 flex items-center gap-3">
                 <span>{candidate?.email}</span>
@@ -1335,7 +1338,30 @@ export function CandidateExamDialog({
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5 fancy-scrollbar">
-                
+                {/* Written MCQ Entrance Score (Read-Only Reference for Interviewing Panel) */}
+                <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-sky-50 border border-sky-200 shadow-2xs">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2 rounded-xl bg-sky-600 text-white shadow-2xs">
+                      <BookOpen className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-black uppercase tracking-wider text-sky-900">
+                        Written MCQ Entrance Score
+                      </p>
+                      <p className="text-[11px] font-medium text-sky-700">
+                        Candidate&rsquo;s pre-interview MCQ performance (out of 40)
+                      </p>
+                    </div>
+                  </div>
+                  <Badge className={
+                    candidate?.mcqScore !== null && candidate?.mcqScore !== undefined
+                      ? "bg-sky-700 text-white font-mono text-sm font-black px-3.5 py-1 shadow-xs"
+                      : "bg-white text-slate-500 border border-slate-300 font-mono text-xs font-bold px-3 py-1"
+                  }>
+                    {candidate?.mcqScore !== null && candidate?.mcqScore !== undefined ? `${candidate.mcqScore} / 40` : "Not Entered"}
+                  </Badge>
+                </div>
+
                 {/* ════════════════════════════════════════════════════════════════
                     MODE A: MIND MATTER PANEL (MAX 10 MARKS)
                    ════════════════════════════════════════════════════════════════ */}

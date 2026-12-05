@@ -52,6 +52,7 @@ interface ScoreEntry {
 
 interface DoctorAssignment {
   id: number; candidateId: number; candidateCode: string; candidateName: string;
+  mcqScore?: number | null;
   status: string; scheduledAt: string | null;
   existingScore: { id: number; score: number; remarks: string | null; submittedAt: string } | null;
   batchId?: number;
@@ -459,6 +460,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                   <tr>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Candidate</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Code</th>
+                    <th className="text-left px-4 py-3 font-medium text-muted-foreground">MCQ (/40)</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Scheduled</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Score Status</th>
                     <th className="text-right px-4 py-3 font-medium text-muted-foreground">Action</th>
@@ -467,7 +469,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                 <tbody>
                   {filteredAssignments.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="text-center py-10 text-muted-foreground text-xs font-semibold">
+                      <td colSpan={6} className="text-center py-10 text-muted-foreground text-xs font-semibold">
                         No candidates match your search or filter.
                       </td>
                     </tr>
@@ -508,6 +510,15 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                         </div>
                       </td>
                       <td className="px-4 py-3 font-mono text-xs">{a.candidateCode}</td>
+                      <td className="px-4 py-3">
+                        {a.mcqScore !== null && a.mcqScore !== undefined ? (
+                          <Badge className="bg-sky-50 text-sky-800 border border-sky-200 text-[11px] font-black font-mono">
+                            {a.mcqScore} / 40
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground font-mono">—</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-muted-foreground text-xs">
                         {a.scheduledAt ? new Date(a.scheduledAt).toLocaleString("en-IN") : "—"}
                       </td>
@@ -706,6 +717,11 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                 {dossierOpen?.specialityName && (
                   <Badge variant="outline" className="text-[10px] font-black uppercase text-indigo-200 border-indigo-500/30 bg-indigo-500/10 h-6 px-3 border-none">
                     Panel: {dossierOpen.specialityName}
+                  </Badge>
+                )}
+                {(candDetails?.mcqScore != null || dossierOpen?.mcqScore != null) && (
+                  <Badge className="text-[10px] font-black font-mono text-sky-100 bg-sky-600/30 border border-sky-400/40 h-6 px-3">
+                    MCQ: {candDetails?.mcqScore ?? dossierOpen?.mcqScore} / 40
                   </Badge>
                 )}
               </div>
