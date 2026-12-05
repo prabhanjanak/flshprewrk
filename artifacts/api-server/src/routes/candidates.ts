@@ -132,6 +132,34 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     ? (mcqScore ?? 0) + (psychometricScore ?? 0) + (interviewScore ?? 0)
     : null;
 
+  const canonicalSpecKey = (raw: string): string => {
+    const n = raw.toLowerCase().trim();
+    if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || n.includes("cataract and iol") || /\biol\b/.test(n)) return "iol";
+    if (n.includes("oculo")) return "oculoplasty";
+    if (n.includes("pediatric") || n.includes("paediatric")) return "pediatric ophthalmology";
+    if (n.includes("vitreo")) return "vitreo retina";
+    if (n.includes("medical retina")) return "medical retina";
+    if (n.includes("phaco")) return "phaco refractive";
+    if (n.includes("glaucoma")) return "glaucoma";
+    if (n.includes("cornea")) return "cornea";
+    return n.replace(/[^a-z0-9]/g, "");
+  };
+
+  const canonicalSpecDisplay = (raw: string): string => {
+    const k = canonicalSpecKey(raw);
+    const labels: Record<string, string> = {
+      iol: "IOL",
+      oculoplasty: "Oculoplasty",
+      "pediatric ophthalmology": "Pediatric Ophthalmology",
+      "vitreo retina": "Vitreo Retina",
+      "medical retina": "Medical Retina",
+      "phaco refractive": "Phaco Refractive",
+      glaucoma: "Glaucoma",
+      cornea: "Cornea",
+    };
+    return labels[k] ?? raw.trim();
+  };
+
   const rawResolvedPrefs = prefs
     .sort((a, b) => a.preferenceOrder - b.preferenceOrder)
     .map((p) => {
@@ -140,22 +168,20 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
       return {
         id: p.id,
         specialityId: p.specialityId,
-        specialityName: sp?.name ?? "",
+        specialityName: canonicalSpecDisplay(sp?.name ?? ""),
         specialityCode: sp?.code ?? "",
         programName: pg?.name ?? "",
         preferenceOrder: p.preferenceOrder,
       };
     });
 
-  // Deduplicate by specialityId / normalized specialityName so repeated preference rows never create duplicate UI score inputs
+  // Deduplicate by canonical speciality key so aliases like "IOL" and "IOL Fellowship" never both appear
   const seenPrefKeys = new Set<string>();
   let resolvedPrefs: typeof rawResolvedPrefs = [];
   for (const item of rawResolvedPrefs) {
-    const key = item.specialityId > 0
-      ? `id:${item.specialityId}`
-      : `name:${item.specialityName.toLowerCase().trim()}`;
-    if (!seenPrefKeys.has(key)) {
-      seenPrefKeys.add(key);
+    const cKey = item.specialityName ? canonicalSpecKey(item.specialityName) : `id:${item.specialityId}`;
+    if (!seenPrefKeys.has(cKey)) {
+      seenPrefKeys.add(cKey);
       resolvedPrefs.push({
         ...item,
         preferenceOrder: resolvedPrefs.length + 1,
@@ -165,19 +191,90 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
 
   if (resolvedPrefs.length === 0 && sub?.specialization) {
     const parsedSpecs = Array.from(new Set(parseSpecializationString(sub.specialization)));
-    resolvedPrefs = parsedSpecs.map((specName, index) => {
-      const sp = specs.find((s) => s.name.toLowerCase() === specName.toLowerCase());
+    for (const rawSpecName of parsedSpecs) {
+      const cKey = canonicalSpecKey(rawSpecName);
+      if (seenPrefKeys.has(cKey)) continue;
+      seenPrefKeys.add(cKey);
+      const sp = specs.find((s) => canonicalSpecKey(s.name) === cKey);
       const pg = sp ? programs.find((g) => g.id === sp.programId) : null;
-      return {
-        id: -(index + 1), // virtual ID
+      resolvedPrefs.push({
+        id: -(resolvedPrefs.length + 1), // virtual ID
         specialityId: sp?.id ?? 0,
-        specialityName: sp?.name ?? specName,
+        specialityName: canonicalSpecDisplay(sp?.name ?? rawSpecName),
         specialityCode: sp?.code ?? "",
         programName: pg?.name ?? "",
-        preferenceOrder: index + 1,
-      };
-    });
+        preferenceOrder: resolvedPrefs.length + 1,
+      });
+    }
   }
+
+  // Extract selected hospital units strictly for selected specialities across candidate submissions
+  const unitsBySpecKey = new Map<string, string[]>();
+  const rawCenterTokens: string[] = [];
+  const pushUnitsForKey = (specKey: string, val: unknown) => {
+    const list = (Array.isArray(val) ? val.map(String) : String(val ?? "").split(","))
+      .map((u) => u.trim())
+      .filter((u) => u && u !== "{}" && u !== "[]" && !/^not[\s_]?applicable$/i.test(u));
+    if (list.length === 0) return;
+    if (!unitsBySpecKey.has(specKey)) unitsBySpecKey.set(specKey, []);
+    const existing = unitsBySpecKey.get(specKey)!;
+    for (const u of list) {
+      if (!existing.some((e) => e.toLowerCase() === u.toLowerCase())) existing.push(u);
+    }
+  };
+  for (const sItem of matchingSubs) {
+    const cp = sItem.centerPreference;
+    if (cp && cp.trim() && cp.trim() !== "{}" && cp.trim() !== "[]") {
+      try {
+        const parsed = JSON.parse(cp);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            pushUnitsForKey(canonicalSpecKey(k), v);
+          }
+        } else if (Array.isArray(parsed)) {
+          parsed.map(String).map((x) => x.trim()).filter(Boolean).forEach((u) => {
+            if (!rawCenterTokens.includes(u)) rawCenterTokens.push(u);
+          });
+        }
+      } catch {
+        const trimmed = cp.trim();
+        if (!/^not[\s_]?applicable$/i.test(trimmed)) {
+          trimmed.split(/[,;]/).map((x) => x.trim()).filter(Boolean).forEach((u) => {
+            if (!rawCenterTokens.includes(u)) rawCenterTokens.push(u);
+          });
+        }
+      }
+    }
+    const extraUnitSources = [sItem.formData, sItem.customAnswers];
+    for (const src of extraUnitSources) {
+      if (src && typeof src === "object" && !Array.isArray(src)) {
+        const obj = src as Record<string, unknown>;
+        for (const [k, v] of Object.entries(obj)) {
+          if (k.startsWith("unit_") && v) {
+            pushUnitsForKey(canonicalSpecKey(k.replace(/^unit_/, "").replace(/_/g, " ")), v);
+          }
+        }
+        if (obj.centerPreference && typeof obj.centerPreference === "object" && !Array.isArray(obj.centerPreference)) {
+          for (const [k, v] of Object.entries(obj.centerPreference as Record<string, unknown>)) {
+            pushUnitsForKey(canonicalSpecKey(k), v);
+          }
+        }
+      }
+    }
+  }
+  const selectedUnitPreferences: Array<{ specialityName: string; units: string[] }> = resolvedPrefs
+    .map((p) => {
+      const cKey = canonicalSpecKey(p.specialityName);
+      const matched = unitsBySpecKey.get(cKey) ?? [];
+      return {
+        specialityName: p.specialityName,
+        units: matched.length > 0 ? matched : (resolvedPrefs.length === 1 ? rawCenterTokens : []),
+      };
+    })
+    .filter((entry) => entry.units.length > 0);
+  const formattedCenterPreference = selectedUnitPreferences.length > 0
+    ? selectedUnitPreferences.map((e) => `${e.specialityName}: ${e.units.join(", ")}`).join(" | ")
+    : (rawCenterTokens.length > 0 ? rawCenterTokens.join(", ") : null);
 
   const specializations = resolvedPrefs.map((p) => p.specialityName).filter(Boolean);
 
@@ -293,7 +390,8 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
       id: sub.paymentId,
       mode: sub.paymentMode
     } : null,
-    centerPreference: sub?.centerPreference ?? null,
+    centerPreference: formattedCenterPreference,
+    selectedUnitPreferences,
     submissionId: sub?.id ?? null,
     reviewNotes: sub?.reviewNotes ?? null,
     pgQualifications: sub?.pgQualifications ?? null,
@@ -353,6 +451,8 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
       photoUrl: sub.photoUrl,
       paymentUrl: sub.paymentUrl,
       otherInformation: sub.otherInformation,
+      specialization: sub.specialization ?? null,
+      centerPreference: sub.centerPreference ?? null,
       customAnswers: sub.customAnswers ?? null,
       formData: sub.formData ?? null,
       declarationAccepted: sub.declarationAccepted ?? null,

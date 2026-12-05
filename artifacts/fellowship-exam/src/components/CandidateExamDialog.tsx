@@ -53,6 +53,34 @@ function cleanDoctorName(rawName: string | null | undefined): string {
   return rawName.replace(/^(?:\s*(?:dr\.?|doctor)\s*)+/gi, "").trim();
 }
 
+function canonicalSpecKey(raw: string): string {
+  const n = raw.toLowerCase().trim();
+  if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || n.includes("cataract and iol") || /\biol\b/.test(n)) return "iol";
+  if (n.includes("oculo")) return "oculoplasty";
+  if (n.includes("pediatric") || n.includes("paediatric")) return "pediatric ophthalmology";
+  if (n.includes("vitreo")) return "vitreo retina";
+  if (n.includes("medical retina")) return "medical retina";
+  if (n.includes("phaco")) return "phaco refractive";
+  if (n.includes("glaucoma")) return "glaucoma";
+  if (n.includes("cornea")) return "cornea";
+  return n.replace(/[^a-z0-9]/g, "");
+}
+
+function canonicalSpecDisplay(raw: string): string {
+  const k = canonicalSpecKey(raw);
+  const labels: Record<string, string> = {
+    iol: "IOL",
+    oculoplasty: "Oculoplasty",
+    "pediatric ophthalmology": "Pediatric Ophthalmology",
+    "vitreo retina": "Vitreo Retina",
+    "medical retina": "Medical Retina",
+    "phaco refractive": "Phaco Refractive",
+    glaucoma: "Glaucoma",
+    cornea: "Cornea",
+  };
+  return labels[k] ?? raw.trim();
+}
+
 function adjustNumericMark(currentVal: string, delta: number, maxVal: number): string {
   const parsed = parseFloat(currentVal);
   const base = Number.isFinite(parsed) ? parsed : 0;
@@ -276,7 +304,7 @@ export function CandidateExamDialog({
     return null;
   };
 
-  // Applied specialities list (deduplicated per speciality so repeated preference rows never render duplicate inputs)
+  // Applied specialities list (strictly candidate's selected specialities, deduplicated cleanly with IOL aliases merged)
   const unDedupedAppliedList: AppliedSpeciality[] = (candidate?.appliedSpecialities && candidate.appliedSpecialities.length > 0)
     ? candidate.appliedSpecialities
     : (candidate?.preferences && candidate.preferences.length > 0
@@ -293,24 +321,36 @@ export function CandidateExamDialog({
   const seenSpecKeys = new Set<string>();
   const appliedList: AppliedSpeciality[] = [];
   for (const item of [...unDedupedAppliedList].sort((a, b) => (a.preferenceOrder || 999) - (b.preferenceOrder || 999))) {
-    const normName = (item.specialityName || "").toLowerCase().trim();
-    const key = item.specialityId && Number(item.specialityId) > 0
-      ? `id:${item.specialityId}`
-      : `name:${normName}`;
+    const cKey = canonicalSpecKey(item.specialityName || "");
+    const key = cKey || `id:${item.specialityId}`;
     if (!seenSpecKeys.has(key)) {
       seenSpecKeys.add(key);
-      appliedList.push(item);
+      appliedList.push({
+        ...item,
+        specialityName: canonicalSpecDisplay(item.specialityName || ""),
+      });
     }
   }
-  if (panelSpecialityId && !appliedList.some(s => s.specialityId === panelSpecialityId)) {
-    appliedList.push({
-      specialityId: panelSpecialityId,
-      specialityName: panelSpecialityName || "Assigned Panel Specialty",
-      specialityCode: "",
-      preferenceOrder: appliedList.length + 1,
-      score: null,
-      remarks: null,
-    });
+
+  const unitPrefsBySpecKey = new Map<string, string[]>();
+  if (Array.isArray(candidate?.selectedUnitPreferences)) {
+    for (const entry of candidate.selectedUnitPreferences) {
+      if (entry?.specialityName && Array.isArray(entry.units) && entry.units.length > 0) {
+        unitPrefsBySpecKey.set(canonicalSpecKey(entry.specialityName), entry.units);
+      }
+    }
+  } else if (candidate?.centerPreference && candidate.centerPreference !== "{}" && candidate.centerPreference !== "[]") {
+    try {
+      const parsed = JSON.parse(candidate.centerPreference);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          const list = (Array.isArray(v) ? v.map(String) : String(v ?? "").split(","))
+            .map((x) => x.trim())
+            .filter(Boolean);
+          if (list.length > 0) unitPrefsBySpecKey.set(canonicalSpecKey(k), list);
+        }
+      }
+    } catch {}
   }
 
   const [uploadingLor, setUploadingLor] = useState<string | null>(null);
@@ -585,19 +625,25 @@ export function CandidateExamDialog({
                     <div className="flex items-center justify-center sm:justify-start gap-1.5 flex-wrap">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">Applied:</span>
                       {appliedList.length > 0 ? (
-                        appliedList.map((sp, idx) => (
-                          <Badge
-                            key={sp.specialityId || idx}
-                            variant="outline"
-                            className={`text-[10px] font-bold py-0.5 px-2 ${
-                              panelSpecialityId && sp.specialityId === panelSpecialityId
-                                ? "bg-orange-50 border-orange-400 text-orange-800 font-black ring-1 ring-orange-300"
-                                : "bg-white border-slate-200 text-slate-700"
-                            }`}
-                          >
-                            #{sp.preferenceOrder || idx + 1}: {sp.specialityName}
-                          </Badge>
-                        ))
+                        appliedList.map((sp, idx) => {
+                          const isCurrentPanel = Boolean(
+                            (panelSpecialityId && sp.specialityId === panelSpecialityId) ||
+                            (panelSpecialityName && canonicalSpecKey(sp.specialityName) === canonicalSpecKey(panelSpecialityName))
+                          );
+                          return (
+                            <Badge
+                              key={sp.specialityId || idx}
+                              variant="outline"
+                              className={`text-[10px] font-bold py-0.5 px-2 ${
+                                isCurrentPanel
+                                  ? "bg-orange-50 border-orange-400 text-orange-800 font-black ring-1 ring-orange-300"
+                                  : "bg-white border-slate-200 text-slate-700"
+                              }`}
+                            >
+                              #{idx + 1}: {sp.specialityName}
+                            </Badge>
+                          );
+                        })
                       ) : (
                         <Badge variant="outline" className="text-[10px] bg-white border-slate-200 text-slate-600">
                           {sub?.specialization || "General Fellowship"}
@@ -706,21 +752,37 @@ export function CandidateExamDialog({
                     <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-3">
                       <h4 className="text-xs font-black uppercase text-slate-400 tracking-wider flex items-center gap-1.5 border-b pb-2">
                         <Award className="h-3.5 w-3.5 text-emerald-500" />
-                        Applied Specializations & Preferences
+                        Selected Specializations &amp; Units
                       </h4>
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {appliedList.map((spec, idx) => (
-                          <div key={spec.specialityId || idx} className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
-                            <span className="h-5 w-5 rounded-full bg-orange-500 text-white font-black text-[10px] flex items-center justify-center">
-                              {idx + 1}
-                            </span>
-                            <span className="font-bold text-xs text-slate-800">{spec.specialityName}</span>
-                          </div>
-                        ))}
+                      <div className="space-y-2 pt-1">
+                        {appliedList.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic">No specializations selected.</p>
+                        ) : appliedList.map((spec, idx) => {
+                          const selectedUnits = unitPrefsBySpecKey.get(canonicalSpecKey(spec.specialityName)) ?? [];
+                          return (
+                            <div key={spec.specialityId || idx} className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 px-3 py-2 rounded-xl">
+                              <div className="flex items-center gap-2">
+                                <span className="h-5 w-5 rounded-full bg-orange-500 text-white font-black text-[10px] flex items-center justify-center shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <span className="font-bold text-xs text-slate-800">{spec.specialityName}</span>
+                              </div>
+                              {selectedUnits.length > 0 && (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {selectedUnits.map((u, uIdx) => (
+                                    <Badge key={uIdx} variant="outline" className="text-[10px] font-bold bg-white border-emerald-200 text-emerald-800 px-2 py-0.5">
+                                      {u}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
-                      {candidate?.centerPreference && (
+                      {unitPrefsBySpecKey.size === 0 && candidate?.centerPreference && !/^\s*(\{\s*\}|\[\s*\])\s*$/.test(candidate.centerPreference) && (
                         <div className="pt-2 text-xs">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase">Center Preferences</span>
+                          <span className="text-[10px] font-bold text-slate-400 uppercase">Selected Units</span>
                           <p className="font-semibold text-slate-700 mt-0.5">{candidate.centerPreference}</p>
                         </div>
                       )}
@@ -1675,8 +1737,11 @@ export function CandidateExamDialog({
                       ) : (
                         appliedList.map((spec, idx) => {
                           const current = specialityMarks[spec.specialityId] || { score: "", remarks: "" };
-                          const isAssignedSpec = Boolean(panelSpecialityId && spec.specialityId === panelSpecialityId);
-                          const isOtherSpecialityPanel = Boolean(panelSpecialityId && !isMindMatterPanel && spec.specialityId !== panelSpecialityId);
+                          const isAssignedSpec = Boolean(
+                            (panelSpecialityId && spec.specialityId === panelSpecialityId) ||
+                            (panelSpecialityName && canonicalSpecKey(spec.specialityName) === canonicalSpecKey(panelSpecialityName))
+                          );
+                          const isOtherSpecialityPanel = Boolean(panelSpecialityId && !isMindMatterPanel && !isAssignedSpec);
 
                           if (isOtherSpecialityPanel) {
                             return (

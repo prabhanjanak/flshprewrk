@@ -1019,7 +1019,7 @@ async function seedAndHealBaselineData(): Promise<void> {
   const jan27Specialities = [
     { name: "Cornea", code: "COR", seats: 7 },
     { name: "Glaucoma", code: "GLA", seats: 5 },
-    { name: "IOL Fellowship", code: "IOL", seats: 31 },
+    { name: "IOL", code: "IOL", seats: 31 },
     { name: "Medical Retina", code: "MR", seats: 9 },
     { name: "Oculoplasty", code: "OP", seats: 3 },
     { name: "Pediatric Ophthalmology", code: "PED", seats: 4 },
@@ -1028,12 +1028,16 @@ async function seedAndHealBaselineData(): Promise<void> {
   ];
 
   for (const spec of jan27Specialities) {
-    const [existing] = await db.select().from(specialitiesTable).where(
-      and(
-        eq(specialitiesTable.programId, jan27Prog.id),
-        ilike(specialitiesTable.name, spec.name)
-      )
+    const existingRows = await db.select().from(specialitiesTable).where(
+      eq(specialitiesTable.programId, jan27Prog.id)
     );
+    const existing = existingRows.find((r) => {
+      const n = r.name.toLowerCase().trim();
+      if (spec.code === "IOL") {
+        return n === "iol" || n === "iol fellowship" || n === "cataract & iol" || r.code.toLowerCase() === "iol";
+      }
+      return n === spec.name.toLowerCase().trim();
+    });
     if (!existing) {
       await db.insert(specialitiesTable).values({
         programId: jan27Prog.id,
@@ -1043,7 +1047,7 @@ async function seedAndHealBaselineData(): Promise<void> {
       });
     } else {
       await db.update(specialitiesTable)
-        .set({ seats: spec.seats })
+        .set({ seats: spec.seats, ...(spec.code === "IOL" ? { name: "IOL", code: "IOL" } : {}) })
         .where(eq(specialitiesTable.id, existing.id));
     }
   }
@@ -1428,113 +1432,74 @@ async function seedAndHealBaselineData(): Promise<void> {
     logger.warn({ err }, "[DB-BOOTSTRAP] Applicant reconciliation notice for Vahilayalamandala");
   }
 
-  // Dynamic Specialities Deduplication
+  // Dynamic Specialities Deduplication (per program, unifying IOL / IOL Fellowship -> IOL cleanly)
   try {
-    const specsRes = await db.execute(sql`SELECT id, name, code, program_id FROM specialities`);
+    const specsRes = await db.execute(sql`SELECT id, name, code, program_id FROM specialities ORDER BY id ASC`);
     const specs = specsRes.rows as Array<{ id: number; name: string; code: string; program_id: number }>;
 
-    const canonicalNames = [
-      "Cornea",
-      "Glaucoma",
-      "Cataract & IOL",
-      "Medical Retina",
-      "Orbit & Oculoplasty",
-      "Pediatric Ophthalmology",
-      "Phaco Refractive",
-      "Vitreo Retina",
-      "Comprehensive Ophthalmology"
+    const canonicalSpecs: Array<{ name: string; code: string; aliases: string[] }> = [
+      { name: "Cornea", code: "COR", aliases: ["cornea", "cornea & anterior segment", "ocular surface"] },
+      { name: "Glaucoma", code: "GLA", aliases: ["glaucoma"] },
+      { name: "IOL", code: "IOL", aliases: ["iol", "iol fellowship", "cataract & iol", "cataract and iol"] },
+      { name: "Medical Retina", code: "MR", aliases: ["medical retina"] },
+      { name: "Oculoplasty", code: "OP", aliases: ["oculoplasty", "orbit & oculoplasty", "orbit and oculoplasty"] },
+      { name: "Pediatric Ophthalmology", code: "PED", aliases: ["pediatric ophthalmology", "paediatric ophthalmology", "pediatric retina"] },
+      { name: "Phaco Refractive", code: "PR", aliases: ["phaco refractive", "refractive surgery"] },
+      { name: "Vitreo Retina", code: "VR", aliases: ["vitreo retina", "vitreo-retina"] },
+      { name: "Comprehensive Ophthalmology", code: "COMP", aliases: ["comprehensive ophthalmology"] },
     ];
-
-    const canonicalMap = new Map<string, number>();
-    for (const name of canonicalNames) {
-      const foundSpecs = specs.filter((s) => s.name.toLowerCase().trim() === name.toLowerCase().trim());
-      if (foundSpecs.length > 0) {
-        foundSpecs.sort((a, b) => a.id - b.id);
-        canonicalMap.set(name.toLowerCase(), foundSpecs[0].id);
-      }
-    }
 
     const mergeMap: Array<{ from: number; to: number }> = [];
     const dupIds: number[] = [];
 
-    const oldNameToCanonical: Record<string, string> = {
-      "vitreo-retina": "Vitreo Retina",
-      "pediatric retina": "Pediatric Ophthalmology",
-      "cornea & anterior segment": "Cornea",
-      "refractive surgery": "Phaco Refractive",
-      "ocular surface": "Cornea",
-      "iol fellowship": "Cataract & IOL",
-      "oculoplasty": "Orbit & Oculoplasty"
-    };
-
+    const byProgram = new Map<number, typeof specs>();
     for (const s of specs) {
-      const normName = s.name.toLowerCase().trim();
-      const canonicalName = oldNameToCanonical[normName];
+      const pid = Number(s.program_id || 0);
+      if (!byProgram.has(pid)) byProgram.set(pid, []);
+      byProgram.get(pid)!.push(s);
+    }
 
-      if (canonicalName) {
-        const toId = canonicalMap.get(canonicalName.toLowerCase());
-        if (toId && toId !== s.id) {
-          mergeMap.push({ from: s.id, to: toId });
-          dupIds.push(s.id);
+    for (const [, progSpecs] of byProgram.entries()) {
+      for (const canon of canonicalSpecs) {
+        const matches = progSpecs.filter((s) => canon.aliases.includes(s.name.toLowerCase().trim()));
+        if (matches.length === 0) continue;
+        // Prefer an existing row already named identically to canon.name; else pick lowest id
+        const exact = matches.find((m) => m.name.trim() === canon.name);
+        const primary = exact ?? matches[0];
+        if (primary.name.trim() !== canon.name) {
+          await db.execute(sql`UPDATE specialities SET name = ${canon.name}, code = ${canon.code} WHERE id = ${primary.id}`);
         }
-      } else {
-        const matchedCanonicalName = canonicalNames.find((c) => c.toLowerCase() === normName);
-        if (matchedCanonicalName) {
-          const toId = canonicalMap.get(normName);
-          if (toId && toId !== s.id) {
-            mergeMap.push({ from: s.id, to: toId });
-            dupIds.push(s.id);
+        for (const m of matches) {
+          if (m.id !== primary.id) {
+            mergeMap.push({ from: m.id, to: primary.id });
+            dupIds.push(m.id);
           }
         }
       }
     }
 
     if (mergeMap.length > 0) {
-      logger.info(`[DB-BOOTSTRAP] Found ${mergeMap.length} duplicate/old speciality rows — re-mapping...`);
+      logger.info(`[DB-BOOTSTRAP] Found ${mergeMap.length} duplicate/alias speciality rows — consolidating...`);
       const fkTables = [
-        { table: "candidate_preferences", column: "speciality_id" },
-        { table: "applications", column: "speciality_id" },
-        { table: "interview_scores", column: "speciality_id" },
-        { table: "interview_panels", column: "speciality_id" },
-        { table: "doctor_assignments", column: "speciality_id" },
-        { table: "allocations", column: "speciality_id" },
-        { table: "batch_candidates", column: "speciality_id" },
-        { table: "viva_score_overrides", column: "speciality_id" },
+        { table: "candidate_preferences", column: "speciality_id", dedupBy: "candidate_id" },
+        { table: "applications", column: "speciality_id", dedupBy: "candidate_id" },
+        { table: "interview_scores", column: "speciality_id", dedupBy: "candidate_id, doctor_id" },
+        { table: "interview_panels", column: "speciality_id", dedupBy: null },
+        { table: "doctor_assignments", column: "speciality_id", dedupBy: "candidate_id, doctor_id" },
+        { table: "allocations", column: "speciality_id", dedupBy: "candidate_id" },
+        { table: "batch_candidates", column: "speciality_id", dedupBy: "candidate_id" },
+        { table: "viva_score_overrides", column: "speciality_id", dedupBy: "candidate_id" },
       ];
 
       for (const { from, to } of mergeMap) {
-        for (const { table, column } of fkTables) {
+        for (const { table, column, dedupBy } of fkTables) {
           try {
-            if (table === "candidate_preferences") {
+            if (dedupBy) {
               await db.execute(sql.raw(`
-                DELETE FROM candidate_preferences 
-                WHERE speciality_id = ${from} 
-                AND candidate_id IN (
-                  SELECT candidate_id FROM candidate_preferences WHERE speciality_id = ${to}
-                )
-              `));
-            } else if (table === "interview_scores") {
-              await db.execute(sql.raw(`
-                DELETE FROM interview_scores 
-                WHERE speciality_id = ${from} 
-                AND (candidate_id, doctor_id) IN (
-                  SELECT candidate_id, doctor_id FROM interview_scores WHERE speciality_id = ${to}
-                )
-              `));
-            } else if (table === "doctor_assignments") {
-              await db.execute(sql.raw(`
-                DELETE FROM doctor_assignments 
-                WHERE speciality_id = ${from} 
-                AND (candidate_id, doctor_id) IN (
-                  SELECT candidate_id, doctor_id FROM doctor_assignments WHERE speciality_id = ${to}
-                )
-              `));
-            } else if (table === "viva_score_overrides") {
-              await db.execute(sql.raw(`
-                DELETE FROM viva_score_overrides 
-                WHERE speciality_id = ${from} 
-                AND candidate_id IN (
-                  SELECT candidate_id FROM viva_score_overrides WHERE speciality_id = ${to}
+                DELETE FROM ${table}
+                WHERE ${column} = ${from}
+                AND (${dedupBy}) IN (
+                  SELECT ${dedupBy} FROM ${table} WHERE ${column} = ${to}
                 )
               `));
             }
@@ -1740,10 +1705,10 @@ export const OFFICIAL_STATIONS = [
   { date: "08.12.2026", stationName: "Glaucoma", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB", specialityName: "Glaucoma", isMindMatter: false, username: "glaucoma", email: "station.glaucoma@sankaraeye.com" },
   { date: "08.12.2026", stationName: "Pediatric Ophthalmology", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "Pediatric Ophthalmology", isMindMatter: false, username: "pediatric", email: "station.pediatric@sankaraeye.com" },
   { date: "08.12.2026", stationName: "Oculoplasty", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "Oculoplasty", isMindMatter: false, username: "oculoplasty", email: "station.oculoplasty@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 1", room: "Vision Rehab Recording Lab", panelists: "Dr. Mahesha & Dr. Vijaybhaskar", coordinator: "DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 2", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 3", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 4", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB / DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 1", room: "Vision Rehab Recording Lab", panelists: "Dr. Mahesha & Dr. Vijaybhaskar", coordinator: "DOA", specialityName: "IOL", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 2", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "IOL", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 3", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "IOL", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 4", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB / DOA", specialityName: "IOL", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
   { date: "08.12.2026", stationName: "Mind Matters 1", room: "Board Room", panelists: "Dr. Gokul", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
   { date: "08.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", panelists: "Ms. Sanila", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
   { date: "08.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", panelists: "Ms. Rebecca", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
@@ -1809,9 +1774,9 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
       specId = specMap.get(normName) ?? null;
       if (!specId) {
         if (normName.includes("iol")) {
-          specId = specMap.get("cataract & iol") ?? specMap.get("iol fellowship") ?? null;
+          specId = specMap.get("iol") ?? specMap.get("iol fellowship") ?? specMap.get("cataract & iol") ?? null;
         } else if (normName.includes("oculo")) {
-          specId = specMap.get("orbit & oculoplasty") ?? specMap.get("oculoplasty") ?? null;
+          specId = specMap.get("oculoplasty") ?? specMap.get("orbit & oculoplasty") ?? null;
         }
       }
       if (!specId) {
