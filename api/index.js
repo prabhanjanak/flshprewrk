@@ -1026563,18 +1026563,18 @@ async function generateOfferLetterPdf(data) {
       }
       const subY = isBlank || data.address ? Math.max(88, doc.y + 3) : 80;
       doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9).text("Sub: Fellowship Offer Letter", left, subY, { underline: true });
-      let curY = subY + 12;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.8).text(
+      let curY = subY + 11;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.4).text(
         `This refers to your interview for our Fellowship program on ${interviewDate}. Sankara Academy of Vision, Educational unit of Sankara Eye Foundation, India is pleased to offer you fellowship in ${specialtyDisplay} at ${unitDisplay} for a period of ${durationText} effective ${effectiveDate}. You shall report to duty on ${effectiveDate}.`,
         left,
         curY,
-        { width: contentWidth, lineGap: 1.2 }
+        { width: contentWidth, lineGap: 0.9 }
       );
-      curY = doc.y + 5;
+      curY = doc.y + 4;
       const tableW = contentWidth;
-      const headerH = 14;
+      const headerH = 12.5;
       doc.rect(left, curY, tableW, headerH).fill(colors.navy);
-      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7.4).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 3.5);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 3);
       curY += headerH;
       const stipendRowDisplay = isBlank ? "Rs _______________/- per month (Rupees ___________________________ Only)" : `Rs ${stipendNum.toLocaleString("en-IN")}/- per month (${stipendWords} Only)`;
       const apptRows = [
@@ -1026591,16 +1026591,16 @@ async function generateOfferLetterPdf(data) {
       apptRows.forEach(([label, val, customCol], idx) => {
         const rowBg = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
         const textFont = customCol ? "Helvetica-Bold" : "Helvetica";
-        const valH = doc.font(textFont).fontSize(7.2).heightOfString(val, { width: col2W - 14 });
-        const lblH = doc.font("Helvetica-Bold").fontSize(7.2).heightOfString(label, { width: col1W - 14 });
-        const rowH = Math.max(13.5, Math.ceil(Math.max(valH, lblH)) + 4.5);
+        const valH = doc.font(textFont).fontSize(6.9).heightOfString(val, { width: col2W - 14 });
+        const lblH = doc.font("Helvetica-Bold").fontSize(6.9).heightOfString(label, { width: col1W - 14 });
+        const rowH = Math.max(12, Math.ceil(Math.max(valH, lblH)) + 3.5);
         doc.rect(left, curY, tableW, rowH).fill(rowBg);
         doc.strokeColor(colors.border).lineWidth(0.4).rect(left, curY, tableW, rowH).stroke();
-        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(7.2).text(label, left + 8, curY + 2.8, { width: col1W - 14 });
-        doc.fillColor(customCol || colors.dark).font(textFont).fontSize(7.2).text(val, left + col1W, curY + 2.8, { width: col2W - 14 });
+        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(6.9).text(label, left + 8, curY + 2.2, { width: col1W - 14 });
+        doc.fillColor(customCol || colors.dark).font(textFont).fontSize(6.9).text(val, left + col1W, curY + 2.2, { width: col2W - 14 });
         curY += rowH;
       });
-      const pageBottom = 796;
+      const pageBottom = 798;
       const addContinuationHeader = () => {
         doc.addPage();
         doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("SANKARA ACADEMY OF VISION", left, 20);
@@ -1026618,84 +1026618,81 @@ async function generateOfferLetterPdf(data) {
           addContinuationHeader();
         }
       };
-      curY += 6;
-      ensureSpace(30);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text("SECTION A: STIPEND, DEPOSIT & CORE LEAVE RULES", left, curY);
-      const sectionAStipendText = isBlank ? `Monthly Stipend: Stipend of Rs _______________/- (Rupees ___________________________ Only) per month subject to statutory deductions as applicable.` : `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")}/- (${stipendWords} Only) per month subject to statutory deductions as applicable.`;
+      curY += 4.5;
+      ensureSpace(24);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text("SECTION A: STIPEND, DEPOSIT, LEAVE & CORE TERMS", left, curY);
+      const sectionAStipendText = isBlank ? `Monthly Stipend: Stipend of Rs _______________/- (Rupees ___________________________ Only) per month subject to income tax and other statutory deductions as applicable.` : `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")}/- (${stipendWords} Only) per month subject to income tax and other statutory deductions as applicable.`;
       const sectionAPoints = [
-        `Induction Program: Mandatory 2-day induction program scheduled at Sankara Eye Hospital, Bangalore on ${inductionDates}.`,
+        `Induction Program: Mandatory two-day induction program scheduled at Sankara Eye Hospital, Bangalore on ${inductionDates}.`,
         sectionAStipendText,
-        `Security Deposit: Entire first month stipend and 15 days of second & third months' stipend held interest-free and released only after the successful completion of the fellowship.`,
-        `Earned Leave: You would be eligible for 1-day earned leave for each completed month of your tenure apart from the declared holidays.`,
-        `Compliance: Strict adherence to the policies and code of conduct of Sankara Eye Foundation, India.`
+        `Security Deposit: Entire first month stipend and 15 days of second & third months' stipend held interest-free and paid back only after successful completion of the fellowship.`,
+        `Earned Leave: Eligible for 1-day earned leave for each completed month of your tenure apart from the declared holidays.`,
+        `Appointment & Compliance: Fellowship Appointment letter with terms and conditions shall be handed over on date of joining duty. Strict adherence to all policies of Sankara Eye Foundation, India.`
       ];
-      curY = doc.y + 2.5;
+      curY = doc.y + 2;
       sectionAPoints.forEach((pt, idx) => {
-        const ptH = doc.font("Helvetica").fontSize(7.2).heightOfString(pt, { width: contentWidth - 16, lineGap: 0.9 });
-        ensureSpace(ptH + 2.5);
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.2).text(`${idx + 1}.`, left + 3, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.2).text(pt, left + 16, curY, {
-          width: contentWidth - 16,
-          lineGap: 0.9
+        const ptH = doc.font("Helvetica").fontSize(6.65).heightOfString(pt, { width: contentWidth - 15, lineGap: 0.6 });
+        ensureSpace(ptH + 2);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(6.65).text(`${idx + 1}.`, left + 2, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(6.65).text(pt, left + 15, curY, {
+          width: contentWidth - 15,
+          lineGap: 0.6
         });
-        curY = doc.y + 1.8;
+        curY = doc.y + 1.2;
       });
-      curY += 4;
+      curY += 3.5;
       const sectionBPoints = [
         `Reporting CMO: Report to ${reportingAuthority} at ${unitDisplay}.`,
-        `Deputation: Possible deputation to other units of Sankara hospitals during your fellowship tenure to maximize surgical volume.`,
-        `SAV Uniform Policy: Mandatory wearing of institute-issued apron or scrubs while on duty across all clinical and surgical suites.`,
-        `Mandatory Documents: On the date of joining bring 3 passport-size color photos with Originals & photocopies of: 1. MBBS Degree Certificate, 2. DOMS/MS/DNB Certificate, 3. State Medical Council Registration, 4. Medical Fitness Certificate, 5. PAN card, Residential Proof & Age Proof.`,
-        `Acceptance Validation: Validate acceptance within 3 days on receipt of this letter by sending an email to radhika@sankaraeye.com. Receiving no response will invalidate this offer granted to you.`
+        `Deputation: You may be deputed to other units of Sankara hospitals during your fellowship tenure to maximize clinical and surgical volume.`,
+        `Extension of Fellowship: Extension of Fellowship Course is not possible; in rare cases Dean-SAV may approve then the extension duration shall not be beyond 3 months and it shall be a non-stipendable period.`,
+        `Training Cost Reimbursement: During your fellowship tenure, Sankara Academy of Vision will incur expenses towards your training. In the event that (i) the Fellowship is discontinued by you, or (ii) discontinued by Sankara Academy of Vision for any reason, including disciplinary or performance-related actions, you will be required to reimburse such costs incurred by Sankara Academy of Vision (or any other unit of Sankara Eye Foundation), including all training sessions and accommodation expenses, and this will not be adjustable to on hold stipend or stipend payable in the month.`,
+        `External Examinations (ICO/FICO): If appearing for any external examinations (e.g., ICO/FICO), you must submit a written application and obtain prior permission from the Unit CMO and Dean SAV. Leave will be considered only upon their approval and discretion.`,
+        `Damage to Hospital Property: In case of any damage to Hospital property, Instruments or Books due to your mishandling or negligence you would have to pay the cost of said instruments or damages accordingly; this shall be taken from your fellowship deposit either partially or collectively.`,
+        `SAV Uniform Policy: As per the SAV Uniform Policy, you must wear the institute-issued apron or your scrubs on all working days while on duty.`,
+        `Certification: Certification of the fellowship would be based on periodic evaluations during and on completion of the training period based on norms which would be communicated.`,
+        `Mandatory Documents: On date of joining bring 3 passport-size color photos with Originals & mandatory photocopies of: 1. MBBS Degree Certificate, 2. DOMS/MS and Dip. NB Certificate, 3. Medical Council Registration Certificate, 4. Medical Fitness Certificate, 5. PAN card, Residential Proof & Age Proof.`,
+        `Acceptance Validation: Validate your acceptance within 3 days on receipt of this letter by sending an email to radhika@sankaraeye.com. No response will invalidate this offer, which would then be offered to the next candidate on the merit list.`
       ];
-      const firstBHeight = doc.font("Helvetica").fontSize(7.2).heightOfString(sectionBPoints[0], { width: contentWidth - 16, lineGap: 0.9 });
-      ensureSpace(firstBHeight + 16);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text("SECTION B: HOSPITAL REGULATIONS & MANDATORY DOCUMENTS", left, curY);
-      curY = doc.y + 2.5;
+      const firstBHeight = doc.font("Helvetica").fontSize(6.65).heightOfString(sectionBPoints[0], { width: contentWidth - 15, lineGap: 0.6 });
+      ensureSpace(firstBHeight + 14);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text("SECTION B: HOSPITAL REGULATIONS, TRAINING TERMS & MANDATORY DOCUMENTS", left, curY);
+      curY = doc.y + 2;
       sectionBPoints.forEach((pt, idx) => {
-        const ptH = doc.font("Helvetica").fontSize(7.2).heightOfString(pt, { width: contentWidth - 16, lineGap: 0.9 });
-        ensureSpace(ptH + 2.5);
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.2).text(`${idx + 6}.`, left + 3, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.2).text(pt, left + 16, curY, {
-          width: contentWidth - 16,
-          lineGap: 0.9
+        const ptH = doc.font("Helvetica").fontSize(6.65).heightOfString(pt, { width: contentWidth - 15, lineGap: 0.6 });
+        ensureSpace(ptH + 2);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(6.65).text(`${idx + 6}.`, left + 2, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(6.65).text(pt, left + 15, curY, {
+          width: contentWidth - 15,
+          lineGap: 0.6
         });
-        curY = doc.y + 1.8;
+        curY = doc.y + 1.2;
       });
-      const complianceClauses = [
-        "Your joining shall be subject to the clearance of your PG result where applicable or submission of relieving order from your previous employment.",
-        "Please be informed that due diligence shall be initiated in the first six months of your reporting. In this process of verification, if there are confirmed unfavorable reports of your academic credentials, past experience, banking transactions or social standing, your services shall be discontinued with immediate effect.",
-        "Sankara Eye Foundation, India follows an equal opportunity policy and a policy of zero tolerance to any form of harassment. Please update yourself on the grievance redressal policy as part of your induction.",
-        "Your Fellowship with Sankara Academy of Vision can be discontinued if found non-conforming to the rules of the organization or on disciplinary grounds or your action is shown to have maligned the reputation of the organization."
-      ];
-      curY += 2.5;
-      complianceClauses.forEach((clause) => {
-        const cH = doc.font("Helvetica").fontSize(7.1).heightOfString(clause, { width: contentWidth, lineGap: 0.9 });
-        ensureSpace(cH + 2.5);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.1).text(clause, left, curY, {
-          width: contentWidth,
-          lineGap: 0.9
-        });
-        curY = doc.y + 2;
+      const complianceText = "Conditions & Verification: Your joining shall be subject to clearance of your PG result where applicable or submission of relieving order from previous employment. Due diligence shall be initiated in the first six months of reporting; if there are confirmed unfavorable reports of academic credentials, past experience, banking transactions or social standing, services shall be discontinued with immediate effect. Sankara Eye Foundation, India follows an equal opportunity policy and zero tolerance to harassment (review the grievance redressal policy at induction). Fellowship can be discontinued if found non-conforming to organizational rules, on disciplinary grounds, or for actions maligning the organization's reputation.";
+      curY += 2;
+      const compH = doc.font("Helvetica").fontSize(6.55).heightOfString(complianceText, { width: contentWidth, lineGap: 0.6 });
+      ensureSpace(compH + 2);
+      doc.fillColor(colors.slate).font("Helvetica").fontSize(6.55).text(complianceText, left, curY, {
+        width: contentWidth,
+        lineGap: 0.6
       });
-      curY += 4;
-      ensureSpace(98);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.8).text(
+      curY = doc.y + 3;
+      ensureSpace(88);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.5).text(
         "Our journey together will certainly be inspiring, challenging, rewarding and satisfying.",
         left,
         curY,
         { width: contentWidth }
       );
-      curY = doc.y + 4;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.8).text("Wishing you the very best,", left, curY);
-      curY = doc.y + 42;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("Dr. Kaushik Murali", left, curY);
-      curY = doc.y + 1.5;
-      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(7.5).text(
+      curY = doc.y + 3;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.5).text("Wishing you the very best,", left, curY);
+      curY = doc.y + 36;
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.2).text("Dr. Kaushik Murali", left, curY);
+      curY = doc.y + 1.2;
+      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(7.2).text(
         "President\nMedical Administration, Quality & Education\nSankara Eye Foundation, India",
         left,
         curY,
-        { lineGap: 1.1 }
+        { lineGap: 1 }
       );
       const pageRange = doc.bufferedPageRange();
       for (let i2 = 0; i2 < pageRange.count; i2++) {

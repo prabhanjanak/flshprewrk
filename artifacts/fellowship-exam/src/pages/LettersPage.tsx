@@ -1721,28 +1721,33 @@ export default function LettersPage() {
                   {/* Section A */}
                   <div className="space-y-1.5 pt-2">
                     <h4 className="font-bold text-xs text-[#0b4a8f] uppercase tracking-wide font-sans">
-                      Section A: Stipend, Deposit & Core Leave Rules
+                      Section A: Stipend, Deposit, Leave &amp; Core Terms
                     </h4>
                     <ol className="list-decimal pl-5 space-y-1 text-[11px] leading-relaxed text-slate-700 font-sans">
-                      <li><strong>Induction Program:</strong> Mandatory 2-day induction program scheduled at Sankara Eye Hospital, Bengaluru on <strong>{customInductionDate}</strong>.</li>
-                      <li><strong>Monthly Stipend:</strong> Stipend of ₹ {Number(customStipend || 40000).toLocaleString("en-IN")}/- per month subject to statutory deductions.</li>
-                      <li><strong>Security Deposit:</strong> Entire 1st month stipend + 15 days of 2nd & 3rd months held interest-free until completion.</li>
-                      <li><strong>Earned Leave:</strong> 1-day leave earned per month of tenure apart from declared holidays.</li>
-                      <li><strong>Compliance:</strong> Strict adherence to the policies of Sankara Eye Foundation, India.</li>
+                      <li><strong>Induction Program:</strong> Mandatory two-day induction program scheduled at Sankara Eye Hospital, Bengaluru on <strong>{customInductionDate}</strong>.</li>
+                      <li><strong>Monthly Stipend:</strong> Stipend of ₹ {Number(customStipend || 40000).toLocaleString("en-IN")}/- per month subject to income tax and other statutory deductions as applicable.</li>
+                      <li><strong>Security Deposit:</strong> Entire first month stipend and 15 days of second &amp; third months&rsquo; stipend held interest-free and paid back only after successful completion of the fellowship.</li>
+                      <li><strong>Earned Leave:</strong> Eligible for 1-day earned leave for each completed month of tenure apart from declared holidays.</li>
+                      <li><strong>Appointment &amp; Compliance:</strong> Fellowship Appointment letter together with terms &amp; conditions handed over on date of joining duty; strict adherence to all policies of Sankara Eye Foundation, India.</li>
                     </ol>
                   </div>
 
-                  {/* Section B & C */}
+                  {/* Section B */}
                   <div className="space-y-1.5 pt-2">
                     <h4 className="font-bold text-xs text-[#0b4a8f] uppercase tracking-wide font-sans">
-                      Section B: Hospital Regulations & Mandatory Documents
+                      Section B: Hospital Regulations, Training Terms &amp; Mandatory Documents
                     </h4>
                     <ol className="list-decimal pl-5 space-y-1 text-[11px] leading-relaxed text-slate-700 font-sans" start={6}>
                       <li><strong>Reporting CMO:</strong> Report to <strong>{customCmo}</strong> at Sankara Eye Hospital – {customUnitName}.</li>
-                      <li><strong>Deputation:</strong> Possible deputation to other Sankara units (up to 3 months) to maximize surgical volume.</li>
-                      <li><strong>SAV Uniform Policy:</strong> Mandatory wearing of institute-issued apron or scrubs while on duty.</li>
-                      <li><strong>Mandatory Documents:</strong> Bring 3 photos, MBBS, DOMS/MS/DNB Degrees, Medical Council Registration, Fitness, and ID proofs.</li>
-                      <li><strong>Acceptance Validation:</strong> Validate acceptance within 3 days via email to <strong>radhika@sankaraeye.com</strong>.</li>
+                      <li><strong>Deputation:</strong> Possible deputation to other units of Sankara hospitals during your fellowship tenure to maximize surgical volume.</li>
+                      <li><strong>Extension of Fellowship:</strong> Extension of Fellowship Course is not possible; in rare cases Dean-SAV may approve, then extension duration shall not be beyond 3 months and it shall be a non-stipendable period.</li>
+                      <li><strong>Training Cost Reimbursement:</strong> In the event the Fellowship is discontinued by you or by SAV (including disciplinary or performance-related actions), training &amp; accommodation costs incurred by SAV / Sankara Eye Foundation must be reimbursed and will not be adjustable against on-hold or monthly stipend.</li>
+                      <li><strong>External Examinations (ICO/FICO):</strong> Prior written application and approval from the Unit CMO and Dean SAV are mandatory; leave is subject to their approval and discretion.</li>
+                      <li><strong>Damage to Hospital Property:</strong> Any damage to Hospital property, instruments, or books due to mishandling or negligence must be compensated from the fellowship deposit partially or collectively.</li>
+                      <li><strong>SAV Uniform Policy:</strong> Mandatory wearing of institute-issued apron or your scrubs on all working days while on duty.</li>
+                      <li><strong>Certification:</strong> Certification of fellowship is based on periodic evaluations during and on completion of the training period based on communicated norms.</li>
+                      <li><strong>Mandatory Documents:</strong> Bring 3 passport-size photos with Originals &amp; mandatory photocopies of MBBS, DOMS/MS/Dip. NB Certificates, Medical Council Registration, Medical Fitness Certificate, PAN card, Residential &amp; Age proofs on joining.</li>
+                      <li><strong>Acceptance Validation:</strong> Validate acceptance within 3 days via email to <strong>radhika@sankaraeye.com</strong>; no response invalidates the offer.</li>
                     </ol>
                   </div>
 
