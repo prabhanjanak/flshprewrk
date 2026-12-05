@@ -569,6 +569,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
         panelSpecialityName={myStatus?.specialityName}
         isMindMatterPanel={isMindMatterDoctor}
         marksEntryEnabled={myStatus?.marksEntryEnabled !== false}
+        isDoctorView={true}
         onSaved={() => {
           qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
           qc.invalidateQueries({ queryKey: ["interview-scores"] });

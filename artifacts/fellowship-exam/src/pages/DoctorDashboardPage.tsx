@@ -678,6 +678,7 @@ export default function DoctorDashboardPage({ onOpenExamination }: { onOpenExami
             panelSpecialityName={stats?.specialityName ?? null}
             isMindMatterPanel={stats?.isMindMatterPanel ?? false}
             marksEntryEnabled={stats?.marksEntryEnabled ?? true}
+            isDoctorView={true}
             onSaved={() => {
               refetch();
               refetchAssignments();

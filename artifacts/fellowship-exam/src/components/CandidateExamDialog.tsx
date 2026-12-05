@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../hooks/use-toast";
 import { getCleanObjectPath, parseSurgicalExperience, parseDiagnosticSkills } from "../lib/utils";
 import {
@@ -46,6 +47,7 @@ interface CandidateExamDialogProps {
   roomNumber?: string | null;
   isMindMatterPanel?: boolean;
   marksEntryEnabled?: boolean;
+  isDoctorView?: boolean;
 }
 
 function cleanDoctorName(rawName: string | null | undefined): string {
@@ -99,7 +101,10 @@ export function CandidateExamDialog({
   roomNumber,
   isMindMatterPanel = false,
   marksEntryEnabled = true,
+  isDoctorView = false,
 }: CandidateExamDialogProps) {
+  const { user } = useAuth();
+  const hideSelectionOutcome = isDoctorView || user?.role === "doctor";
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -199,15 +204,17 @@ export function CandidateExamDialog({
         specialityScores,
         specialityId: panelSpecialityId ?? undefined,
         isMindMatterPanel,
-        status: decisionStatus,
-        unitId: selectedUnitId,
+        status: hideSelectionOutcome ? undefined : decisionStatus,
+        unitId: hideSelectionOutcome ? undefined : selectedUnitId,
         reviewNotes: overallRemarks ? overallRemarks : undefined,
       });
     },
     onSuccess: () => {
       toast({
-        title: "Interview Assessment Saved",
-        description: `Decision and notes for ${candidate?.fullName || "Candidate"} updated successfully.`,
+        title: hideSelectionOutcome ? "Interview Marks Saved" : "Interview Assessment Saved",
+        description: hideSelectionOutcome
+          ? `Marks and observations for ${candidate?.fullName || "Candidate"} saved successfully.`
+          : `Decision and notes for ${candidate?.fullName || "Candidate"} updated successfully.`,
       });
       qc.invalidateQueries({ queryKey: ["candidates"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
@@ -1596,7 +1603,8 @@ export function CandidateExamDialog({
                       MODE B: SPECIALTY INTERVIEW PANEL (MAX 50 MARKS)
                      ════════════════════════════════════════════════════════════════ */
                   <div className="space-y-5">
-                    {/* 1. SELECTION DECISION SELECTOR */}
+                    {/* 1. SELECTION DECISION SELECTOR (Admin / Ranking Review Only — Hidden in Doctor View) */}
+                    {!hideSelectionOutcome && (
                     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                       <Label className="text-xs font-black uppercase text-slate-900 tracking-wider flex items-center gap-1.5">
                         <Award className="h-3.5 w-3.5 text-orange-600" />
@@ -1712,6 +1720,7 @@ export function CandidateExamDialog({
                         </div>
                       )}
                     </div>
+                    )}
 
                     {/* 2. SPECIALIZATION INTERVIEW OBSERVATIONS & CONSENSUS MARKS ENTRY */}
                     <div className="space-y-3">
@@ -1977,7 +1986,7 @@ export function CandidateExamDialog({
                     {/* 4. OVERALL INTERVIEW NOTES */}
                     <div className="space-y-2">
                       <Label className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-                        Overall Panel Decision Notes & Allocation Remarks
+                        {hideSelectionOutcome ? "Overall Panel Clinical Observations & Remarks" : "Overall Panel Decision Notes & Allocation Remarks"}
                       </Label>
                       <Textarea
                         placeholder="Enter general candidate observations, panel agreement, or special instructions..."
@@ -1987,7 +1996,8 @@ export function CandidateExamDialog({
                       />
                     </div>
 
-                    {/* 5. CALL & OFFER LETTERS QUICK ACTIONS */}
+                    {/* 5. CALL & OFFER LETTERS QUICK ACTIONS (Admin Only — Hidden in Doctor View) */}
+                    {!hideSelectionOutcome && (
                     <div className="p-4 rounded-2xl bg-slate-100/80 border border-slate-200 space-y-2.5">
                       <span className="text-[11px] font-black uppercase text-slate-600 tracking-wider block">
                         Official Admission Letters
@@ -2023,6 +2033,7 @@ export function CandidateExamDialog({
                         </Button>
                       )}
                     </div>
+                    )}
                   </div>
                 )}
 
@@ -2047,7 +2058,11 @@ export function CandidateExamDialog({
                   ) : (
                     <CheckCircle2 className="h-4 w-4" />
                   )}
-                  {isMindMatterPanel ? "Save Mind Matter Score" : "Save Interview Decision & Marks"}
+                  {isMindMatterPanel
+                    ? "Save Mind Matter Score"
+                    : hideSelectionOutcome
+                    ? "Save Interview Marks"
+                    : "Save Interview Decision & Marks"}
                 </Button>
               </div>
             </div>
