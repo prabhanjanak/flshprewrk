@@ -57,6 +57,8 @@ interface DoctorAssignment {
   batchId?: number;
   specialityId?: number | null;
   specialityName?: string;
+  examDate?: string | null;
+  candidateExamDates?: string[];
   submissionId?: number | null;
   photoUrl?: string | null;
   email?: string;
@@ -120,6 +122,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
   const [activeDossierTab, setActiveDossierTab] = useState<"profile" | "pdf" | "lors" | "docs">("profile");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "pending" | "completed">("all");
+  const [interviewDateFilter, setInterviewDateFilter] = useState<"all" | "07.12.2026" | "08.12.2026">("all");
   const [score, setScore] = useState("");
   const [remarks, setRemarks] = useState("");
 
@@ -147,6 +150,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
     isEngaged: boolean; currentCandidateId: number | null;
     currentCandidateName: string | null; currentCandidateCode: string | null;
     panelId: number | null; panelName: string | null; roomNumber: string | null;
+    examDate?: string | null;
     specialityId: number | null; specialityName: string | null;
     isMindMatter: boolean;
     isMain?: boolean;
@@ -155,6 +159,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
       panelId: number;
       panelName: string;
       roomNumber: string;
+      examDate?: string | null;
       specialityId: number | null;
       specialityName: string | null;
       isMindMatter: boolean;
@@ -205,11 +210,35 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
 
   const isEngaged = myStatus?.isEngaged ?? false;
 
-  const pendingCount = assignments.filter(a => !a.existingScore).length;
-  const completedCount = assignments.filter(a => !!a.existingScore).length;
+  const handleInterviewDateChange = (val: "all" | "07.12.2026" | "08.12.2026") => {
+    setInterviewDateFilter(val);
+    if (val !== "all" && myStatus?.panels?.length) {
+      const currentPanelObj = myStatus.panels.find((p) => p.panelId === myStatus.panelId);
+      if (currentPanelObj && currentPanelObj.examDate && currentPanelObj.examDate !== val) {
+        const matchingPanel = myStatus.panels.find((p) => p.examDate === val);
+        if (matchingPanel) {
+          setSelectedDoctorPanelId(matchingPanel.panelId);
+        }
+      }
+    }
+  };
 
-  // Filter assignments by search term and status
-  const filteredAssignments = assignments.filter(a => {
+  const matchesInterviewDate = (a: DoctorAssignment) => {
+    if (interviewDateFilter === "all") return true;
+    if (Array.isArray(a.candidateExamDates) && a.candidateExamDates.length > 0) {
+      return a.candidateExamDates.includes(interviewDateFilter);
+    }
+    const specLower = (a.specialityName ?? "").toLowerCase();
+    const isRetina = specLower.includes("retina") || /\bvr\b|\bmr\b/i.test(specLower);
+    return interviewDateFilter === "07.12.2026" ? isRetina : !isRetina;
+  };
+
+  const dateFilteredAssignments = assignments.filter(matchesInterviewDate);
+  const pendingCount = dateFilteredAssignments.filter(a => !a.existingScore).length;
+  const completedCount = dateFilteredAssignments.filter(a => !!a.existingScore).length;
+
+  // Filter assignments by interview date, search term and status
+  const filteredAssignments = dateFilteredAssignments.filter(a => {
     const matchesSearch =
       a.candidateName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       a.candidateCode.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -246,8 +275,11 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
               {myStatus?.panels && (myStatus.panels.length > 1 || (user?.role !== "doctor" && myStatus.panels.length >= 1)) && (
                 <div className="flex items-center gap-1.5 flex-wrap mt-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Switch Panel:</span>
-                  {myStatus.panels.map((p) => {
+                  {myStatus.panels
+                    .filter((p) => interviewDateFilter === "all" || !p.examDate || p.examDate === interviewDateFilter)
+                    .map((p) => {
                     const isActivePanel = myStatus.panelId === p.panelId;
+                    const dateShort = p.examDate === "07.12.2026" ? "7th" : p.examDate === "08.12.2026" ? "8th" : p.examDate;
                     return (
                       <button
                         key={p.panelId}
@@ -259,7 +291,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                             : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
                         }`}
                       >
-                        {p.panelName}{p.isMindMatter ? " (MM)" : p.specialityName ? ` (${p.specialityName})` : ""}
+                        {p.panelName}{p.isMindMatter ? " (MM)" : p.specialityName ? ` (${p.specialityName})` : ""}{dateShort ? ` · ${dateShort}` : ""}
                       </button>
                     );
                   })}
@@ -346,7 +378,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                   statusFilter === "all" ? "bg-white text-slate-900 shadow-xs" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                All ({assignments.length})
+                All ({dateFilteredAssignments.length})
               </button>
               <button
                 type="button"
@@ -368,9 +400,24 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
               </button>
             </div>
           </div>
-          <p className="text-muted-foreground text-xs mt-1.5">{assignments.length} candidates in roster · {filteredAssignments.length} shown</p>
+          <p className="text-muted-foreground text-xs mt-1.5">{dateFilteredAssignments.length} candidates for selected date · {filteredAssignments.length} shown</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {/* Interview Date Dropdown (7th / 8th) */}
+          <Select value={interviewDateFilter} onValueChange={(v) => handleInterviewDateChange(v as "all" | "07.12.2026" | "08.12.2026")}>
+            <SelectTrigger className="h-9 w-[210px] rounded-xl border-indigo-200 bg-white text-xs font-bold text-slate-800 shadow-2xs">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                <SelectValue placeholder="Interview Date" />
+              </div>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Dates (7th &amp; 8th Dec)</SelectItem>
+              <SelectItem value="07.12.2026">7th Dec (07.12.2026 · Retina)</SelectItem>
+              <SelectItem value="08.12.2026">8th Dec (08.12.2026 · Anterior)</SelectItem>
+            </SelectContent>
+          </Select>
+
           {/* Search Box */}
           <Input
             placeholder="Search by name, code..."

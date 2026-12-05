@@ -300,13 +300,13 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
 
             <div className="flex flex-wrap items-center gap-2.5">
               <Select value={segmentFilter} onValueChange={(v: any) => setSegmentFilter(v)}>
-                <SelectTrigger className="w-[175px] h-10 rounded-xl border-slate-200 text-xs font-bold">
-                  <SelectValue placeholder="All Segments" />
+                <SelectTrigger className="w-[215px] h-10 rounded-xl border-slate-200 text-xs font-bold">
+                  <SelectValue placeholder="All Dates / Segments" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All Dates / Segments</SelectItem>
-                  <SelectItem value="Retina">Retina (07.12.2026)</SelectItem>
-                  <SelectItem value="Anterior">Anterior (08.12.2026)</SelectItem>
+                  <SelectItem value="all">All Dates (7th &amp; 8th Dec)</SelectItem>
+                  <SelectItem value="Retina">7th Dec (07.12.2026 · Retina)</SelectItem>
+                  <SelectItem value="Anterior">8th Dec (08.12.2026 · Anterior)</SelectItem>
                 </SelectContent>
               </Select>
 

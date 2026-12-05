@@ -903,12 +903,17 @@ export default function LettersPage() {
                   <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Interview Date *
                   </Label>
-                  <Input
+                  <select
                     value={customInterviewDate}
                     onChange={(e) => setCustomInterviewDate(e.target.value)}
-                    placeholder="e.g. 07.12.2026, Monday or 08.12.2026, Tuesday"
-                    className="rounded-xl border-slate-200 text-xs font-medium h-10"
-                  />
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900 shadow-sm"
+                  >
+                    <option value="07.12.2026, Monday">07.12.2026, Monday (7th Dec — Retina)</option>
+                    <option value="08.12.2026, Tuesday">08.12.2026, Tuesday (8th Dec — Anterior)</option>
+                    {customInterviewDate !== "07.12.2026, Monday" && customInterviewDate !== "08.12.2026, Tuesday" && (
+                      <option value={customInterviewDate}>{customInterviewDate}</option>
+                    )}
+                  </select>
                 </div>
 
                 {/* 6. Reporting Time */}
@@ -1578,15 +1583,20 @@ export default function LettersPage() {
                   <Label className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Interview Reference Date
                   </Label>
-                  <Input
+                  <select
                     value={customInterviewDate}
                     onChange={(e) => {
                       setCustomInterviewDate(e.target.value);
                       patchActiveOfferDraft({ interviewDate: e.target.value });
                     }}
-                    placeholder="07.12.2026, Monday"
-                    className="rounded-xl border-slate-200 text-xs font-medium h-10"
-                  />
+                    className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900 shadow-sm"
+                  >
+                    <option value="07.12.2026, Monday">07.12.2026, Monday (7th Dec — Retina)</option>
+                    <option value="08.12.2026, Tuesday">08.12.2026, Tuesday (8th Dec — Anterior)</option>
+                    {customInterviewDate !== "07.12.2026, Monday" && customInterviewDate !== "08.12.2026, Tuesday" && (
+                      <option value={customInterviewDate}>{customInterviewDate}</option>
+                    )}
+                  </select>
                 </div>
 
                 {/* 9. Address (Editable) */}

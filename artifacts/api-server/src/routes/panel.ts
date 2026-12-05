@@ -945,33 +945,38 @@ router.get("/panel/my-status", requireAuth, requireRole("doctor", "super_admin",
 
   const panelRows = userRole === "doctor"
     ? (await db.execute(sql`
-        SELECT ip.id as panel_id, ip.name as panel_name, ip.room_number, ip.speciality_id,
+        SELECT ip.id as panel_id, ip.name as panel_name, ip.room_number, ip.exam_date, ip.speciality_id,
                ip.is_mind_matter, s.name as speciality_name, ipm.is_main as is_main_doctor,
                ipm.marks_entry_enabled
         FROM interview_panel_members ipm
         JOIN interview_panels ip ON ip.id = ipm.panel_id AND ip.is_active = TRUE AND ip.is_mock = ${isMockMode}
         LEFT JOIN specialities s ON s.id = ip.speciality_id
         WHERE ipm.doctor_id = ${doctorId}
-        ORDER BY ip.is_mind_matter DESC, ip.id ASC
+        ORDER BY ip.is_mind_matter DESC, ip.exam_date ASC, ip.id ASC
       `)).rows as Array<Record<string, unknown>>
     : (await db.execute(sql`
-        SELECT ip.id as panel_id, ip.name as panel_name, ip.room_number, ip.speciality_id,
+        SELECT ip.id as panel_id, ip.name as panel_name, ip.room_number, ip.exam_date, ip.speciality_id,
                ip.is_mind_matter, s.name as speciality_name, TRUE as is_main_doctor,
                TRUE as marks_entry_enabled
         FROM interview_panels ip
         LEFT JOIN specialities s ON s.id = ip.speciality_id
         WHERE ip.is_active = TRUE AND ip.is_mock = ${isMockMode}
-        ORDER BY ip.is_mind_matter DESC, ip.id ASC
+        ORDER BY ip.is_mind_matter DESC, ip.exam_date ASC, ip.id ASC
       `)).rows as Array<Record<string, unknown>>;
 
   const requestedPanelId = req.query["panelId"] ? Number(req.query["panelId"]) : null;
-  const activePanel = (requestedPanelId ? panelRows.find((r) => Number(r["panel_id"]) === requestedPanelId) : undefined) ?? panelRows[0] ?? {};
+  const todayStr = new Date().toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }).replace(/\//g, ".");
+  const activePanel = (requestedPanelId ? panelRows.find((r) => Number(r["panel_id"]) === requestedPanelId) : undefined)
+    ?? panelRows.find((r) => r["exam_date"] === todayStr)
+    ?? panelRows[0]
+    ?? {};
   const panels = panelRows
     .filter((r) => r["panel_id"] != null)
     .map((r) => ({
       panelId: Number(r["panel_id"]),
       panelName: String(r["panel_name"] ?? ""),
       roomNumber: r["room_number"] ?? null,
+      examDate: r["exam_date"] ?? null,
       specialityId: r["speciality_id"] != null ? Number(r["speciality_id"]) : null,
       specialityName: r["speciality_name"] ?? null,
       isMindMatter: r["is_mind_matter"] === true || r["is_mind_matter"] === 1,
@@ -987,6 +992,7 @@ router.get("/panel/my-status", requireAuth, requireRole("doctor", "super_admin",
     panelId: activePanel["panel_id"] ?? null,
     panelName: activePanel["panel_name"] ?? null,
     roomNumber: activePanel["room_number"] ?? null,
+    examDate: activePanel["exam_date"] ?? null,
     specialityId: activePanel["speciality_id"] ?? null,
     specialityName: activePanel["speciality_name"] ?? null,
     isMindMatter: activePanel["is_mind_matter"] === true || activePanel["is_mind_matter"] === 1,

@@ -186,15 +186,37 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     `)).rows as Array<Record<string, unknown>>;
   }
 
-  // Load all scores and Mind Matter doctor IDs so Viva never collides with Mind Matter scores
-  const [allScores, mmPanelDocs] = await Promise.all([
+  // Load all scores, Mind Matter doctor IDs, and candidate preferences so Viva/MM never collide and 07/08 date filtering works across all specialities
+  const [allScores, mmPanelDocs, allPrefSpecs, allAppSpecs] = await Promise.all([
     db.select().from(interviewScoresTable),
     db.execute(sql`
       SELECT ipm.doctor_id FROM interview_panel_members ipm
       JOIN interview_panels ip ON ip.id = ipm.panel_id
       WHERE ip.is_mind_matter = TRUE
     `),
+    db.execute(sql`
+      SELECT cp.candidate_id, s.name as spec_name
+      FROM candidate_preferences cp
+      JOIN specialities s ON s.id = cp.speciality_id
+    `),
+    db.execute(sql`
+      SELECT a.candidate_id, s.name as spec_name
+      FROM applications a
+      JOIN specialities s ON s.id = a.speciality_id
+    `),
   ]);
+  const candSpecsMap = new Map<number, Set<string>>();
+  const addCandSpec = (cid: number, name: unknown) => {
+    if (!name || !String(name).trim()) return;
+    if (!candSpecsMap.has(cid)) candSpecsMap.set(cid, new Set());
+    candSpecsMap.get(cid)!.add(String(name).trim());
+  };
+  for (const r of allPrefSpecs.rows as Array<{ candidate_id: number; spec_name: string }>) {
+    addCandSpec(Number(r.candidate_id), r.spec_name);
+  }
+  for (const r of allAppSpecs.rows as Array<{ candidate_id: number; spec_name: string }>) {
+    addCandSpec(Number(r.candidate_id), r.spec_name);
+  }
   const mmDoctorIds = new Set((mmPanelDocs.rows as Array<{ doctor_id: number }>).map((r) => Number(r.doctor_id)));
 
   res.json(queueEntries.map((q) => {
@@ -248,6 +270,29 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     }
 
     const isCompleted = sc !== null;
+    const specSet = new Set<string>(candSpecsMap.get(candidateId) ?? []);
+    if (q["specialization"]) {
+      for (const part of String(q["specialization"]).split(",")) {
+        if (part.trim()) specSet.add(part.trim());
+      }
+    }
+    const allSpecsForCand = Array.from(specSet);
+    const candDateSet = new Set<string>();
+    if (!activePanel?.is_mind_matter && activePanel?.exam_date) {
+      candDateSet.add(String(activePanel.exam_date));
+    } else {
+      for (const sp of allSpecsForCand) {
+        const lower = sp.toLowerCase();
+        if (lower.includes("retina") || /\bvr\b|\bmr\b/i.test(lower)) {
+          candDateSet.add("07.12.2026");
+        } else {
+          candDateSet.add("08.12.2026");
+        }
+      }
+      if (candDateSet.size === 0 && activePanel?.exam_date) {
+        candDateSet.add(String(activePanel.exam_date));
+      }
+    }
 
     return {
       id: Number(q["queue_id"] ?? candidateId),
@@ -255,7 +300,8 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       candidateName: String(q["full_name"] ?? ""),
       candidateCode: String(q["candidate_code"] ?? ""),
       specialityId,
-      specialityName: activePanel?.speciality_name ?? (q["specialization"] ? String(q["specialization"]) : (activePanel?.panel_name ?? "Fellowship Specialty")),
+      specialityName: activePanel?.speciality_name ?? (allSpecsForCand.length > 0 ? allSpecsForCand.join(", ") : (activePanel?.panel_name ?? "Fellowship Specialty")),
+      candidateExamDates: Array.from(candDateSet),
       email: String(q["email"] ?? "N/A"),
       phone: String(q["phone"] ?? "N/A"),
       qualification: String(q["qualification"] ?? "N/A"),
