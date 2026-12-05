@@ -594,7 +594,7 @@ export default function LettersPage() {
       window.URL.revokeObjectURL(url);
       toast({
         title: "Blank Offer Template Downloaded",
-        description: "1-page printable blank Fellowship Offer Letter template with signature space downloaded.",
+        description: "2-page printable blank Fellowship Offer Letter template with signature space downloaded.",
       });
     } catch (e: any) {
       toast({ title: "Download Failed", description: e.message, variant: "destructive" });
@@ -1634,7 +1634,7 @@ export default function LettersPage() {
                     <FileCheck className="w-4 h-4 text-[#0b4a8f]" />
                     Official Document Layout Preview
                   </span>
-                  <span className="text-[10px] text-slate-500 font-medium">A4 Institutional Format (1 Page)</span>
+                  <span className="text-[10px] text-slate-500 font-medium">A4 Institutional Format (2 Pages)</span>
                 </div>
 
                 {/* Document Paper Mockup */}
