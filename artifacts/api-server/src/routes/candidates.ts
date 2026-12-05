@@ -33,6 +33,7 @@ import {
   generateCallLetterPdf,
   generateOfferLetterPdf,
   isRetinaSpecialty,
+  getDefaultFellowshipDurationMonths,
   resolveUnitCmoName,
   formatReportingAuthority,
 } from "../lib/letters";
@@ -2546,7 +2547,7 @@ async function resolveCandidateOfferContext(
   }
 
   const rawDur = params.duration ? Number(String(params.duration).replace(/[^0-9]/g, "")) : 0;
-  const duration = rawDur > 0 ? rawDur : (isRetinaSpecialty(specialization) ? 24 : 18);
+  const duration = rawDur > 0 ? rawDur : getDefaultFellowshipDurationMonths(specialization);
   const effectiveDate = (params.effectiveDate || params.start_date || "11.01.2027, Monday") as string;
   const interviewDate = (
     params.interviewDate ||

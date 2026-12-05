@@ -20,6 +20,7 @@ import {
   generateCallLetterPdf, 
   generateOfferLetterPdf, 
   isRetinaSpecialty,
+  getDefaultFellowshipDurationMonths,
   cleanDoctorName,
   resolveUnitCmoName,
   formatReportingAuthority,
@@ -804,7 +805,7 @@ router.get(
 
       const specs = parseSpecializationString(sub.specialization);
       const specialization = (req.query.specialization as string) || (specs[0] || "Cataract & IOL");
-      const duration = req.query.duration ? Number(req.query.duration) : (isRetinaSpecialty(specialization) ? 24 : 18);
+      const duration = req.query.duration ? Number(req.query.duration) : getDefaultFellowshipDurationMonths(specialization);
       const effectiveDate = (req.query.effectiveDate as string) || "11.01.2027, Monday";
       const interviewDate = (req.query.interviewDate as string) || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
       const resolvedCmo = formatReportingAuthority(
@@ -877,7 +878,7 @@ router.post(
 
       const specs = parseSpecializationString(sub.specialization);
       const specialization = (req.body.specialization as string) || (specs[0] || "Cataract & IOL");
-      const duration = req.body.duration ? Number(req.body.duration) : (isRetinaSpecialty(specialization) ? 24 : 18);
+      const duration = req.body.duration ? Number(req.body.duration) : getDefaultFellowshipDurationMonths(specialization);
       const effectiveDate = (req.body.effectiveDate as string) || "11.01.2027, Monday";
       const interviewDate = (req.body.interviewDate as string) || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
       const resolvedCmo = formatReportingAuthority(

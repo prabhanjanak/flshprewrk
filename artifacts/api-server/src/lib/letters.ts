@@ -89,6 +89,13 @@ export function isRetinaSpecialty(specialization: string | null | undefined): bo
   return false;
 }
 
+export function getDefaultFellowshipDurationMonths(specialization: string | null | undefined): number {
+  const s = (specialization || "").toLowerCase().trim();
+  if (s.includes("iol") || s.includes("cataract")) return 18;
+  if (s.includes("medical retina") || (s.includes("retina") && (s.includes("mr") || s.includes("medical")))) return 18;
+  return 24;
+}
+
 export function formatPhaseDurations(specialization: string | null | undefined, rawDuration?: number | string | null): {
   phase1: string;
   phase2: string;
@@ -100,9 +107,9 @@ export function formatPhaseDurations(specialization: string | null | undefined, 
   const explicitMonths = rawDuration != null && !isNaN(Number(rawDuration)) && Number(rawDuration) > 0
     ? Number(rawDuration)
     : null;
+  const m = explicitMonths ?? getDefaultFellowshipDurationMonths(specialization);
 
   if (spec.includes("cataract") || spec.includes("iol")) {
-    const m = explicitMonths ?? 18;
     return {
       phase1: `${m} Months (Cataract & IOL)`,
       phase2: "Not Applicable",
@@ -112,7 +119,6 @@ export function formatPhaseDurations(specialization: string | null | undefined, 
     };
   }
   if (spec.includes("medical retina") || (spec.includes("retina") && (spec.includes("mr") || spec.includes("medical")))) {
-    const m = explicitMonths ?? 18;
     return {
       phase1: `${m} Months (Medical Retina)`,
       phase2: "Not Applicable",
@@ -122,7 +128,6 @@ export function formatPhaseDurations(specialization: string | null | undefined, 
     };
   }
   if (spec.includes("vitreo") || spec.includes("vrs") || (spec.includes("retina") && !spec.includes("medical"))) {
-    const m = explicitMonths ?? 24;
     return {
       phase1: "Not Applicable",
       phase2: `${m} Months (Vitreo Retina)`,
@@ -131,8 +136,7 @@ export function formatPhaseDurations(specialization: string | null | undefined, 
       totalMonths: m,
     };
   }
-  // Glaucoma, Cornea, Pediatric, Phaco Refractive, Oculoplasty, Comprehensive, or manually entered specialty
-  const m = explicitMonths ?? 24;
+  // Glaucoma, Cornea, Pediatric, Phaco Refractive, Oculoplasty (all 24 months: 6 Months IOL + 18 Months Speciality)
   return {
     phase1: "6 Months (IOL)",
     phase2: `${Math.max(0, m - 6)} Months (Speciality)`,

@@ -1026213,40 +1026213,43 @@ function isRetinaSpecialty(specialization) {
   if (/\b(vr|mr|v\.r|m\.r)\b/i.test(specialization)) return true;
   return false;
 }
+function getDefaultFellowshipDurationMonths(specialization) {
+  const s2 = (specialization || "").toLowerCase().trim();
+  if (s2.includes("iol") || s2.includes("cataract")) return 18;
+  if (s2.includes("medical retina") || s2.includes("retina") && (s2.includes("mr") || s2.includes("medical"))) return 18;
+  return 24;
+}
 function formatPhaseDurations(specialization, rawDuration) {
   const spec = (specialization || "").toLowerCase().trim();
   const explicitMonths = rawDuration != null && !isNaN(Number(rawDuration)) && Number(rawDuration) > 0 ? Number(rawDuration) : null;
+  const m2 = explicitMonths ?? getDefaultFellowshipDurationMonths(specialization);
   if (spec.includes("cataract") || spec.includes("iol")) {
-    const m3 = explicitMonths ?? 18;
     return {
-      phase1: `${m3} Months (Cataract & IOL)`,
+      phase1: `${m2} Months (Cataract & IOL)`,
       phase2: "Not Applicable",
-      phaseSummary: `Phase 1: ${m3} Months`,
-      tenureText: `${m3} Months`,
-      totalMonths: m3
+      phaseSummary: `Phase 1: ${m2} Months`,
+      tenureText: `${m2} Months`,
+      totalMonths: m2
     };
   }
   if (spec.includes("medical retina") || spec.includes("retina") && (spec.includes("mr") || spec.includes("medical"))) {
-    const m3 = explicitMonths ?? 18;
     return {
-      phase1: `${m3} Months (Medical Retina)`,
+      phase1: `${m2} Months (Medical Retina)`,
       phase2: "Not Applicable",
-      phaseSummary: `Phase 1: ${m3} Months`,
-      tenureText: `${m3} Months`,
-      totalMonths: m3
+      phaseSummary: `Phase 1: ${m2} Months`,
+      tenureText: `${m2} Months`,
+      totalMonths: m2
     };
   }
   if (spec.includes("vitreo") || spec.includes("vrs") || spec.includes("retina") && !spec.includes("medical")) {
-    const m3 = explicitMonths ?? 24;
     return {
       phase1: "Not Applicable",
-      phase2: `${m3} Months (Vitreo Retina)`,
-      phaseSummary: `Phase 2: ${m3} Months`,
-      tenureText: `${m3} Months`,
-      totalMonths: m3
+      phase2: `${m2} Months (Vitreo Retina)`,
+      phaseSummary: `Phase 2: ${m2} Months`,
+      tenureText: `${m2} Months`,
+      totalMonths: m2
     };
   }
-  const m2 = explicitMonths ?? 24;
   return {
     phase1: "6 Months (IOL)",
     phase2: `${Math.max(0, m2 - 6)} Months (Speciality)`,
@@ -1107104,7 +1107107,7 @@ var init_application_forms2 = __esm({
           if (!unitName) unitName = "Bangalore";
           const specs = parseSpecializationString(sub.specialization);
           const specialization = req.query.specialization || (specs[0] || "Cataract & IOL");
-          const duration3 = req.query.duration ? Number(req.query.duration) : isRetinaSpecialty(specialization) ? 24 : 18;
+          const duration3 = req.query.duration ? Number(req.query.duration) : getDefaultFellowshipDurationMonths(specialization);
           const effectiveDate = req.query.effectiveDate || "11.01.2027, Monday";
           const interviewDate = req.query.interviewDate || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
           const resolvedCmo = formatReportingAuthority(
@@ -1107167,7 +1107170,7 @@ var init_application_forms2 = __esm({
           if (!unitName) unitName = "Bangalore";
           const specs = parseSpecializationString(sub.specialization);
           const specialization = req.body.specialization || (specs[0] || "Cataract & IOL");
-          const duration3 = req.body.duration ? Number(req.body.duration) : isRetinaSpecialty(specialization) ? 24 : 18;
+          const duration3 = req.body.duration ? Number(req.body.duration) : getDefaultFellowshipDurationMonths(specialization);
           const effectiveDate = req.body.effectiveDate || "11.01.2027, Monday";
           const interviewDate = req.body.interviewDate || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
           const resolvedCmo = formatReportingAuthority(
@@ -1110217,7 +1110220,7 @@ async function resolveCandidateOfferContext(id, params) {
     }
   }
   const rawDur = params.duration ? Number(String(params.duration).replace(/[^0-9]/g, "")) : 0;
-  const duration3 = rawDur > 0 ? rawDur : isRetinaSpecialty(specialization) ? 24 : 18;
+  const duration3 = rawDur > 0 ? rawDur : getDefaultFellowshipDurationMonths(specialization);
   const effectiveDate = params.effectiveDate || params.start_date || "11.01.2027, Monday";
   const interviewDate = params.interviewDate || params.interview_date || (isRetinaSpecialty(specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
   const inductionDate = params.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru";

@@ -32,6 +32,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs"
 import sefLogoUrl from "/assets/sankara_eye_foundation_logo.png";
 import savLogoUrl from "/assets/sankara_academy_vision_logo.png";
 
+function getFellowshipDurationMonths(specialization?: string | null): number {
+  const s = (specialization || "").toLowerCase().trim();
+  if (s.includes("iol") || s.includes("cataract")) return 18;
+  if (s.includes("medical retina") || (s.includes("retina") && (s.includes("mr") || s.includes("medical")))) return 18;
+  return 24;
+}
+
 interface Candidate {
   id: number;
   candidateCode: string;
@@ -330,7 +337,7 @@ export default function LettersPage() {
       cmoName,
       specialization: spec,
       stipend: saved.stipend ?? "40000",
-      duration: saved.duration ?? (spec.toLowerCase().includes("retina") ? 24 : (isRet ? 24 : 18)),
+      duration: saved.duration ?? getFellowshipDurationMonths(spec),
       effectiveDate: saved.effectiveDate ?? "11.01.2027, Monday",
       interviewDate: saved.interviewDate ?? (spec.toLowerCase().includes("retina") ? "07.12.2026, Monday" : "08.12.2026, Tuesday"),
       inductionDate: saved.inductionDate ?? "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru",
@@ -874,7 +881,7 @@ export default function LettersPage() {
                       const val = e.target.value;
                       setCustomSpecialty(val);
                       const isRet = val.toLowerCase().includes("retina");
-                      setCustomDuration(isRet ? 24 : 18);
+                      setCustomDuration(getFellowshipDurationMonths(val));
                       setCustomInterviewDate(isRet ? "07.12.2026, Monday" : "08.12.2026, Tuesday");
                     }}
                     className="w-full h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900 shadow-sm"
@@ -1418,8 +1425,7 @@ export default function LettersPage() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setCustomSpecialty(val);
-                      const isRet = val.toLowerCase().includes("retina") || val.toLowerCase().includes("vitreo");
-                      const nextDur = isRet ? 24 : 18;
+                      const nextDur = getFellowshipDurationMonths(val);
                       setCustomDuration(nextDur);
                       patchActiveOfferDraft({ specialization: val, duration: nextDur });
                     }}
@@ -1438,8 +1444,7 @@ export default function LettersPage() {
                           key={s.speciality}
                           type="button"
                           onClick={() => {
-                            const isRet = s.speciality.toLowerCase().includes("retina") || s.speciality.toLowerCase().includes("vitreo");
-                            const nextDur = isRet ? 24 : 18;
+                            const nextDur = getFellowshipDurationMonths(s.speciality);
                             setCustomSpecialty(s.speciality);
                             setCustomDuration(nextDur);
                             patchActiveOfferDraft({ specialization: s.speciality, duration: nextDur });
