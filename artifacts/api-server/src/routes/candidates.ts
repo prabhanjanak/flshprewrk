@@ -2577,10 +2577,26 @@ async function resolveCandidateOfferContext(
   };
 }
 
-// GET /candidates/:id/offer-letter-pdf (Official Standard Format, supports id=0 on-demand)
+// GET /candidates/:id/offer-letter-pdf (Official Standard Format, supports id=0 on-demand & ?blank=1 template)
 router.get("/candidates/:id/offer-letter-pdf", requireAuth, async (req, res) => {
   try {
     const id = Number(req.params.id);
+    const isBlank = req.query.blank === "1" || req.query.blank === "true";
+
+    if (isBlank) {
+      const pdfBuffer = await generateOfferLetterPdf({
+        candidateName: "",
+        candidateCode: "",
+        specialization: "",
+        unitName: "",
+        isBlankTemplate: true,
+      });
+      const disposition = req.query.download === "1" ? "attachment" : "inline";
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `${disposition}; filename="Fellowship_Offer_Letter_Blank_Template.pdf"`);
+      return res.send(pdfBuffer);
+    }
+
     const ctx = await resolveCandidateOfferContext(id, req.query as Record<string, any>);
 
     const pdfBuffer = await generateOfferLetterPdf({

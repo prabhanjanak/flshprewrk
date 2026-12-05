@@ -32,6 +32,7 @@ export interface OfferLetterData {
   issuanceDate?: string;
   interviewDate?: string;
   inductionDate?: string;
+  isBlankTemplate?: boolean;
 }
 
 export function numberToWordsIndian(num: number): string {
@@ -470,13 +471,14 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
       const contentWidth = 523;
       const { sefLogo, savLogo } = getLogoPaths();
 
+      const isBlank = Boolean(data.isBlankTemplate);
       const defaultInterviewDate = isRetinaSpecialty(data.specialization) ? "07.12.2026, Monday" : "08.12.2026, Tuesday";
-      const interviewDate = data.interviewDate || defaultInterviewDate;
+      const interviewDate = isBlank ? "____________________" : (data.interviewDate || defaultInterviewDate);
       const phaseDetails = formatPhaseDurations(data.specialization, data.durationMonths);
-      const effectiveDate = data.effectiveDate || "11.01.2027, Monday";
-      const unitDisplay = formatHospitalUnitDisplay(data.unitName);
-      const reportingAuthority = formatReportingAuthority(data.cmoName, data.unitName);
-      const specialtyDisplay = (data.specialization || "Vitreo Retina").trim();
+      const effectiveDate = isBlank ? "____________________" : (data.effectiveDate || "11.01.2027, Monday");
+      const unitDisplay = isBlank ? "Sankara Eye Hospital, ________________________" : formatHospitalUnitDisplay(data.unitName);
+      const reportingAuthority = isBlank ? "Dr. _______________________, Chief Medical Officer" : formatReportingAuthority(data.cmoName, data.unitName);
+      const specialtyDisplay = isBlank ? "____________________________" : (data.specialization || "Vitreo Retina").trim();
 
       let stipendNum = 40000;
       if (data.stipendAmount !== undefined && data.stipendAmount !== null && String(data.stipendAmount).trim() !== "") {
@@ -484,10 +486,14 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
         if (parsed >= 0 && /\d/.test(String(data.stipendAmount))) stipendNum = parsed;
       }
       const stipendWords = data.stipendWords || numberToWordsIndian(stipendNum).replace(/^Rupees\s+/i, "").replace(/\s+Only$/i, "");
-      const issueDate = data.issuanceDate || new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-      const cleanName = cleanDoctorName(data.candidateName) || "Candidate";
-      const durationText = `${phaseDetails.totalMonths} Months`;
-      const inductionDates = data.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru";
+      const issueDate = isBlank
+        ? "________________________"
+        : (data.issuanceDate || new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }));
+      const cleanName = isBlank ? "____________________________________" : (cleanDoctorName(data.candidateName) || "Candidate");
+      const durationText = isBlank ? "______ Months" : `${phaseDetails.totalMonths} Months`;
+      const inductionDates = isBlank
+        ? "____________________________________________________"
+        : (data.inductionDate || "07.01.2027 & 08.01.2027 (Thursday & Friday) at Bengaluru");
 
       // ═══════════════════════════════════════════════════════════════════════
       // SINGLE-PAGE OFFER LETTER: Header, Table, Section A, Section B, Signatory
@@ -496,58 +502,68 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
 
       // Top Header Logos & Branding
       if (sefLogo && fs.existsSync(sefLogo)) {
-        doc.image(sefLogo, left, 18, { width: 84 });
+        doc.image(sefLogo, left, 16, { width: 82 });
       }
       if (savLogo && fs.existsSync(savLogo)) {
-        doc.image(savLogo, left + contentWidth - 34, 16, { width: 34 });
+        doc.image(savLogo, left + contentWidth - 32, 14, { width: 32 });
       }
 
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(12.5).text("SANKARA ACADEMY OF VISION", left, 18, { width: contentWidth, align: "center" });
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.6).text("Educational unit of Sankara Eye Foundation, India · Sri Kanchi Kamakoti Medical Trust", left, 33, { width: contentWidth, align: "center" });
-      doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(7.2).text("www.sankaraeye.com · radhika@sankaraeye.com", left, 43, { width: contentWidth, align: "center" });
-      doc.strokeColor(colors.navy).lineWidth(1.1).moveTo(left, 56).lineTo(left + contentWidth, 56).stroke();
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(12.2).text("SANKARA ACADEMY OF VISION", left, 16, { width: contentWidth, align: "center" });
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.5).text("Educational unit of Sankara Eye Foundation, India · Sri Kanchi Kamakoti Medical Trust", left, 30, { width: contentWidth, align: "center" });
+      doc.fillColor(colors.lightSlate).font("Helvetica").fontSize(7.1).text("www.sankaraeye.com · radhika@sankaraeye.com", left, 40, { width: contentWidth, align: "center" });
+      doc.strokeColor(colors.navy).lineWidth(1.1).moveTo(left, 52).lineTo(left + contentWidth, 52).stroke();
 
       // Ref & Date Top Right
-      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(8.2).text(`Date: ${issueDate}`, left, 62, { width: contentWidth, align: "right" });
-      if (data.candidateCode) {
-        doc.fillColor(colors.lightSlate).font("Helvetica-Bold").fontSize(7.4).text(`Ref: ${data.candidateCode}`, left, 73, { width: contentWidth, align: "right" });
+      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(8).text(`Date: ${issueDate}`, left, 58, { width: contentWidth, align: "right" });
+      if (isBlank) {
+        doc.fillColor(colors.lightSlate).font("Helvetica-Bold").fontSize(7.3).text("Ref: ________________", left, 69, { width: contentWidth, align: "right" });
+      } else if (data.candidateCode) {
+        doc.fillColor(colors.lightSlate).font("Helvetica-Bold").fontSize(7.3).text(`Ref: ${data.candidateCode}`, left, 69, { width: contentWidth, align: "right" });
       }
 
       // Recipient Greeting & Address
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text(`Dear Dr. ${cleanName},`, left, 62, { width: 350 });
-      if (data.address) {
-        doc.fillColor(colors.slate).font("Helvetica").fontSize(7.6).text(data.address.toUpperCase(), left, 75, { width: 350, lineGap: 1 });
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.2).text(`Dear Dr. ${cleanName},`, left, 58, { width: 350 });
+      if (isBlank) {
+        doc.fillColor(colors.slate).font("Helvetica").fontSize(7.5).text(
+          "____________________________________________________________\n____________________________________________________________",
+          left, 71, { width: 350, lineGap: 2 }
+        );
+      } else if (data.address) {
+        doc.fillColor(colors.slate).font("Helvetica").fontSize(7.5).text(data.address.toUpperCase(), left, 71, { width: 350, lineGap: 1 });
       }
 
       // Subject
-      const subY = data.address ? Math.max(92, doc.y + 4) : 84;
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.2).text("Sub: Fellowship Offer Letter", left, subY, { underline: true });
+      const subY = (isBlank || data.address) ? Math.max(88, doc.y + 3) : 80;
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9).text("Sub: Fellowship Offer Letter", left, subY, { underline: true });
 
       // Opening Offer Paragraphs
-      let curY = subY + 13;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text(
+      let curY = subY + 12;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.8).text(
         `This refers to your interview for our Fellowship program on ${interviewDate}. ` +
         `Sankara Academy of Vision, Educational unit of Sankara Eye Foundation, India is pleased to offer you fellowship in ${specialtyDisplay} at ${unitDisplay} for a period of ${durationText} effective ${effectiveDate}. You shall report to duty on ${effectiveDate}.`,
-        left, curY, { width: contentWidth, lineGap: 1.4 }
+        left, curY, { width: contentWidth, lineGap: 1.2 }
       );
 
       // ─────────────────────────────────────────────────────────────────
       // Table: Fellowship Appointment & Reporting Details
       // ─────────────────────────────────────────────────────────────────
-      curY = doc.y + 6;
+      curY = doc.y + 5;
       const tableW = contentWidth;
-      const headerH = 15;
+      const headerH = 14;
       doc.rect(left, curY, tableW, headerH).fill(colors.navy);
-      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7.6).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 4);
+      doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(7.4).text("FELLOWSHIP APPOINTMENT & REPORTING DETAILS", left + 8, curY + 3.5);
 
       curY += headerH;
+      const stipendRowDisplay = isBlank
+        ? "Rs _______________/- per month (Rupees ___________________________ Only)"
+        : `Rs ${stipendNum.toLocaleString("en-IN")}/- per month (${stipendWords} Only)`;
       const apptRows: [string, string, string?][] = [
         ["Selected Doctor", `Dr. ${cleanName}`],
         ["Allocated Subspecialty", specialtyDisplay, colors.navy],
         ["Assigned Hospital Unit", unitDisplay],
         ["Reporting Authority", reportingAuthority],
         ["Tenure & Start Date", `${durationText} (Effective from ${effectiveDate})`],
-        ["Monthly Stipend", `Rs ${stipendNum.toLocaleString("en-IN")}/- per month (${stipendWords} Only)`],
+        ["Monthly Stipend", stipendRowDisplay],
         ["Mandatory Induction", `${inductionDates}`],
       ];
 
@@ -557,21 +573,21 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
       apptRows.forEach(([label, val, customCol], idx) => {
         const rowBg = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
         const textFont = customCol ? "Helvetica-Bold" : "Helvetica";
-        const valH = doc.font(textFont).fontSize(7.4).heightOfString(val, { width: col2W - 14 });
-        const lblH = doc.font("Helvetica-Bold").fontSize(7.4).heightOfString(label, { width: col1W - 14 });
-        const rowH = Math.max(14.5, Math.ceil(Math.max(valH, lblH)) + 5);
+        const valH = doc.font(textFont).fontSize(7.2).heightOfString(val, { width: col2W - 14 });
+        const lblH = doc.font("Helvetica-Bold").fontSize(7.2).heightOfString(label, { width: col1W - 14 });
+        const rowH = Math.max(13.5, Math.ceil(Math.max(valH, lblH)) + 4.5);
         doc.rect(left, curY, tableW, rowH).fill(rowBg);
         doc.strokeColor(colors.border).lineWidth(0.4).rect(left, curY, tableW, rowH).stroke();
 
-        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(7.4).text(label, left + 8, curY + 3, { width: col1W - 14 });
-        doc.fillColor(customCol || colors.dark).font(textFont).fontSize(7.4).text(val, left + col1W, curY + 3, { width: col2W - 14 });
+        doc.fillColor(colors.slate).font("Helvetica-Bold").fontSize(7.2).text(label, left + 8, curY + 2.8, { width: col1W - 14 });
+        doc.fillColor(customCol || colors.dark).font(textFont).fontSize(7.2).text(val, left + col1W, curY + 2.8, { width: col2W - 14 });
         curY += rowH;
       });
 
       // ─────────────────────────────────────────────────────────────────
       // Section A & Section B (Single-Page Flow through Signatory)
       // ─────────────────────────────────────────────────────────────────
-      const pageBottom = 794;
+      const pageBottom = 796;
       const addContinuationHeader = () => {
         doc.addPage();
         doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("SANKARA ACADEMY OF VISION", left, 20);
@@ -588,31 +604,34 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
         }
       };
 
-      curY += 7;
-      ensureSpace(32);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.2).text("SECTION A: STIPEND, DEPOSIT & CORE LEAVE RULES", left, curY);
+      curY += 6;
+      ensureSpace(30);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text("SECTION A: STIPEND, DEPOSIT & CORE LEAVE RULES", left, curY);
 
+      const sectionAStipendText = isBlank
+        ? `Monthly Stipend: Stipend of Rs _______________/- (Rupees ___________________________ Only) per month subject to statutory deductions as applicable.`
+        : `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")}/- (${stipendWords} Only) per month subject to statutory deductions as applicable.`;
       const sectionAPoints = [
         `Induction Program: Mandatory 2-day induction program scheduled at Sankara Eye Hospital, Bangalore on ${inductionDates}.`,
-        `Monthly Stipend: Stipend of Rs ${stipendNum.toLocaleString("en-IN")}/- (${stipendWords} Only) per month subject to statutory deductions as applicable.`,
+        sectionAStipendText,
         `Security Deposit: Entire first month stipend and 15 days of second & third months' stipend held interest-free and released only after the successful completion of the fellowship.`,
         `Earned Leave: You would be eligible for 1-day earned leave for each completed month of your tenure apart from the declared holidays.`,
         `Compliance: Strict adherence to the policies and code of conduct of Sankara Eye Foundation, India.`,
       ];
 
-      curY = doc.y + 3;
+      curY = doc.y + 2.5;
       sectionAPoints.forEach((pt, idx) => {
-        const ptH = doc.font("Helvetica").fontSize(7.4).heightOfString(pt, { width: contentWidth - 16, lineGap: 1.1 });
-        ensureSpace(ptH + 3);
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text(`${idx + 1}.`, left + 3, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.4).text(pt, left + 16, curY, {
+        const ptH = doc.font("Helvetica").fontSize(7.2).heightOfString(pt, { width: contentWidth - 16, lineGap: 0.9 });
+        ensureSpace(ptH + 2.5);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.2).text(`${idx + 1}.`, left + 3, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.2).text(pt, left + 16, curY, {
           width: contentWidth - 16,
-          lineGap: 1.1,
+          lineGap: 0.9,
         });
-        curY = doc.y + 2;
+        curY = doc.y + 1.8;
       });
 
-      curY += 5;
+      curY += 4;
       const sectionBPoints = [
         `Reporting CMO: Report to ${reportingAuthority} at ${unitDisplay}.`,
         `Deputation: Possible deputation to other units of Sankara hospitals during your fellowship tenure to maximize surgical volume.`,
@@ -620,20 +639,20 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
         `Mandatory Documents: On the date of joining bring 3 passport-size color photos with Originals & photocopies of: 1. MBBS Degree Certificate, 2. DOMS/MS/DNB Certificate, 3. State Medical Council Registration, 4. Medical Fitness Certificate, 5. PAN card, Residential Proof & Age Proof.`,
         `Acceptance Validation: Validate acceptance within 3 days on receipt of this letter by sending an email to radhika@sankaraeye.com. Receiving no response will invalidate this offer granted to you.`,
       ];
-      const firstBHeight = doc.font("Helvetica").fontSize(7.4).heightOfString(sectionBPoints[0], { width: contentWidth - 16, lineGap: 1.1 });
-      ensureSpace(firstBHeight + 18);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8.2).text("SECTION B: HOSPITAL REGULATIONS & MANDATORY DOCUMENTS", left, curY);
+      const firstBHeight = doc.font("Helvetica").fontSize(7.2).heightOfString(sectionBPoints[0], { width: contentWidth - 16, lineGap: 0.9 });
+      ensureSpace(firstBHeight + 16);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text("SECTION B: HOSPITAL REGULATIONS & MANDATORY DOCUMENTS", left, curY);
 
-      curY = doc.y + 3;
+      curY = doc.y + 2.5;
       sectionBPoints.forEach((pt, idx) => {
-        const ptH = doc.font("Helvetica").fontSize(7.4).heightOfString(pt, { width: contentWidth - 16, lineGap: 1.1 });
-        ensureSpace(ptH + 3);
-        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.4).text(`${idx + 6}.`, left + 3, curY);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.4).text(pt, left + 16, curY, {
+        const ptH = doc.font("Helvetica").fontSize(7.2).heightOfString(pt, { width: contentWidth - 16, lineGap: 0.9 });
+        ensureSpace(ptH + 2.5);
+        doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.2).text(`${idx + 6}.`, left + 3, curY);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.2).text(pt, left + 16, curY, {
           width: contentWidth - 16,
-          lineGap: 1.1,
+          lineGap: 0.9,
         });
-        curY = doc.y + 2;
+        curY = doc.y + 1.8;
       });
 
       // Additional Compliance Clauses
@@ -644,33 +663,34 @@ export async function generateOfferLetterPdf(data: OfferLetterData): Promise<Buf
         "Your Fellowship with Sankara Academy of Vision can be discontinued if found non-conforming to the rules of the organization or on disciplinary grounds or your action is shown to have maligned the reputation of the organization.",
       ];
 
-      curY += 3;
+      curY += 2.5;
       complianceClauses.forEach((clause) => {
-        const cH = doc.font("Helvetica").fontSize(7.3).heightOfString(clause, { width: contentWidth, lineGap: 1.1 });
-        ensureSpace(cH + 3);
-        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.3).text(clause, left, curY, {
+        const cH = doc.font("Helvetica").fontSize(7.1).heightOfString(clause, { width: contentWidth, lineGap: 0.9 });
+        ensureSpace(cH + 2.5);
+        doc.fillColor(colors.dark).font("Helvetica").fontSize(7.1).text(clause, left, curY, {
           width: contentWidth,
-          lineGap: 1.1,
+          lineGap: 0.9,
         });
-        curY = doc.y + 2.5;
+        curY = doc.y + 2;
       });
 
       curY += 4;
-      ensureSpace(64);
-      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(8).text(
+      ensureSpace(98);
+      doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(7.8).text(
         "Our journey together will certainly be inspiring, challenging, rewarding and satisfying.",
         left, curY, { width: contentWidth }
       );
 
-      curY = doc.y + 5;
-      doc.fillColor(colors.dark).font("Helvetica").fontSize(8).text("Wishing you the very best,", left, curY);
+      curY = doc.y + 4;
+      doc.fillColor(colors.dark).font("Helvetica").fontSize(7.8).text("Wishing you the very best,", left, curY);
 
-      curY = doc.y + 10;
+      // Generous wet-ink signature space for Dr. Kaushik Murali after printout (~42pt)
+      curY = doc.y + 42;
       doc.fillColor(colors.navy).font("Helvetica-Bold").fontSize(9.5).text("Dr. Kaushik Murali", left, curY);
       curY = doc.y + 1.5;
-      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(7.6).text(
+      doc.fillColor(colors.dark).font("Helvetica-Bold").fontSize(7.5).text(
         "President\nMedical Administration, Quality & Education\nSankara Eye Foundation, India",
-        left, curY, { lineGap: 1.2 }
+        left, curY, { lineGap: 1.1 }
       );
 
       // Stamp footer on all buffered pages

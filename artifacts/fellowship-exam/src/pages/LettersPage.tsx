@@ -564,6 +564,38 @@ export default function LettersPage() {
     }
   };
 
+  const handleDownloadBlankOfferTemplate = async () => {
+    const key = "offer_blank_template";
+    setDownloadingId(key);
+    try {
+      const token = localStorage.getItem("fellowship_token") || "";
+      const res = await fetch(`/api/candidates/0/offer-letter-pdf?blank=1&download=1`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: "Failed to download Blank Offer Letter Template" }));
+        throw new Error(err.error || "Failed to download Blank Offer Letter Template");
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Fellowship_Offer_Letter_Blank_Template.pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast({
+        title: "Blank Offer Template Downloaded",
+        description: "1-page printable blank Fellowship Offer Letter template with signature space downloaded.",
+      });
+    } catch (e: any) {
+      toast({ title: "Download Failed", description: e.message, variant: "destructive" });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   // Send Offer Letter Email Handler
   const handleSendOfferLetter = async (candidate?: Candidate) => {
     const target = candidate || activeCandidate;
@@ -1298,9 +1330,25 @@ export default function LettersPage() {
                   </CardDescription>
                 </div>
 
-                <Badge className="bg-[#0b4a8f] text-white font-black text-[10px] uppercase tracking-wider px-3 py-1.5 self-start sm:self-auto shadow-sm">
-                  Official Institutional Format
-                </Badge>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={downloadingId === "offer_blank_template"}
+                    onClick={handleDownloadBlankOfferTemplate}
+                    className="rounded-xl border-[#0b4a8f]/30 text-[#0b4a8f] hover:bg-[#0b4a8f]/5 font-bold text-xs h-8 px-3 cursor-pointer"
+                  >
+                    {downloadingId === "offer_blank_template" ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 mr-1.5" />
+                    )}
+                    Blank Template PDF
+                  </Button>
+                  <Badge className="bg-[#0b4a8f] text-white font-black text-[10px] uppercase tracking-wider px-3 py-1.5 shadow-sm">
+                    Official Institutional Format
+                  </Badge>
+                </div>
               </div>
             </CardHeader>
 
@@ -1702,16 +1750,32 @@ export default function LettersPage() {
                     Our journey together will certainly be inspiring, challenging, rewarding and satisfying.
                   </p>
 
-                  <div className="pt-3 flex items-end justify-between border-t border-slate-100">
+                  <div className="pt-3 flex flex-wrap items-end justify-between gap-4 border-t border-slate-100">
                     <div>
                       <p className="text-xs font-sans">Wishing you the very best,</p>
-                      <p className="font-bold text-sm text-[#0b4a8f] mt-1 font-sans">Dr. Kaushik Murali</p>
+                      <div className="h-10" aria-hidden="true" />
+                      <p className="font-bold text-sm text-[#0b4a8f] font-sans">Dr. Kaushik Murali</p>
                       <p className="text-[10px] text-slate-500 font-sans">
                         President &bull; Medical Administration, Quality & Education
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={downloadingId === "offer_blank_template"}
+                        onClick={handleDownloadBlankOfferTemplate}
+                        className="rounded-xl border-slate-300 text-slate-700 font-bold hover:bg-slate-100 text-xs h-9 px-3.5 cursor-pointer font-sans"
+                      >
+                        {downloadingId === "offer_blank_template" ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5 mr-1.5" />
+                        )}
+                        Blank Template
+                      </Button>
+
                       <Button
                         size="sm"
                         variant="outline"

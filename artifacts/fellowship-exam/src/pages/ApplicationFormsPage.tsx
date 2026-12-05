@@ -1686,6 +1686,31 @@ export default function ApplicationFormsPage() {
     }
   };
 
+  const downloadBlankOfferTemplate = async () => {
+    setDownloadingLetterId(-1);
+    try {
+      const token = localStorage.getItem("fellowship_token");
+      const res = await fetch(`/api/candidates/0/offer-letter-pdf?blank=1&download=1`, {
+        headers: { "Authorization": `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error("Failed to download Blank Offer Letter Template");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Fellowship_Offer_Letter_Blank_Template.pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({ title: "Blank Offer Template Downloaded", description: "1-page printable blank Offer Letter template downloaded." });
+    } catch (e: any) {
+      toast({ title: "Download Failed", description: e.message || "Failed to download", variant: "destructive" });
+    } finally {
+      setDownloadingLetterId(null);
+    }
+  };
+
   const sendOfferLetterEmail = async (submissionId: number, candidateName: string, unitName?: string) => {
     setSendingEmailId(submissionId);
     try {
@@ -3987,8 +4012,20 @@ export default function ApplicationFormsPage() {
                 />
               </div>
 
-              <div className="text-xs font-bold text-slate-500">
-                Total Allocated / Eligible: <span className="text-slate-900 font-black">{approvedCandidatesCount} Fellows</span>
+              <div className="flex items-center gap-3 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={downloadBlankOfferTemplate}
+                  disabled={downloadingLetterId === -1}
+                  className="rounded-xl border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 font-bold text-xs h-9 px-4 gap-1.5 cursor-pointer"
+                >
+                  {downloadingLetterId === -1 ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  Download Blank Template (PDF)
+                </Button>
+                <div className="text-xs font-bold text-slate-500">
+                  Total Allocated / Eligible: <span className="text-slate-900 font-black">{approvedCandidatesCount} Fellows</span>
+                </div>
               </div>
             </div>
 
