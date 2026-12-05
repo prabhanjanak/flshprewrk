@@ -2957,8 +2957,13 @@ export default function ApplicationFormsPage() {
       );
     }
 
+    const isApprovedStatus = (st: string) => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(st);
     const filteredSubs = submissions.filter((s) => {
-      const statusMatch = statusFilter === "all" ? true : s.status === statusFilter;
+      const statusMatch = statusFilter === "all"
+        ? true
+        : statusFilter === "approved"
+          ? isApprovedStatus(s.status)
+          : s.status === statusFilter;
       const specMatch = specFilter === "all" ? true : parseActualSpecializations(s).includes(specFilter);
       return statusMatch && specMatch;
     });
@@ -2986,7 +2991,7 @@ export default function ApplicationFormsPage() {
     };
     const totalApplications = submissions.reduce((acc, s) => acc + parseActualSpecializations(s).length, 0);
     const totalApplicants = submissions.length;
-    const approvedCandidatesCount = submissions.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed'].includes(s.status)).length;
+    const approvedCandidatesCount = submissions.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(s.status)).length;
     const pendingCount = submissions.filter(s => s.status === 'pending').length;
 
     const today = new Date().toLocaleDateString("en-IN");
@@ -3042,7 +3047,7 @@ export default function ApplicationFormsPage() {
     // Status breakdown data for Donut Chart
     const statusCounts = {
       pending: submissions.filter(s => s.status === 'pending').length,
-      approved: submissions.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed'].includes(s.status)).length,
+      approved: submissions.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(s.status)).length,
       rejected: submissions.filter(s => s.status === 'rejected').length,
     };
     const statusChartData = [
@@ -3476,7 +3481,11 @@ export default function ApplicationFormsPage() {
                       onClick={() => { setStatusFilter(f); setSelectedIds([]); }}>
                       {f}
                       <Badge className="ml-2 bg-slate-200 text-slate-600 border-none group-hover:bg-slate-300">
-                         {f === "all" ? submissions.length : submissions.filter((s) => s.status === f).length}
+                         {f === "all"
+                           ? submissions.length
+                           : f === "approved"
+                             ? submissions.filter((s) => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(s.status)).length
+                             : submissions.filter((s) => s.status === f).length}
                       </Badge>
                     </Button>
                   ))}

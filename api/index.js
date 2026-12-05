@@ -1106659,14 +1106659,28 @@ var init_application_forms2 = __esm({
         const forms = rawForms.filter((f3) => f3.token !== "JULY2026" && !/july\s*2026/i.test(f3.title || ""));
         const programs = await db.select().from(programsTable);
         const submissions = await db.select().from(applicationSubmissionsTable);
+        const allCandidates = await db.select().from(candidatesTable);
+        const candById = new Map(allCandidates.map((c) => [c.id, c]));
+        const candByEmail = /* @__PURE__ */ new Map();
+        for (const c of allCandidates) {
+          const em = c.email?.toLowerCase().trim();
+          if (em && !candByEmail.has(em)) candByEmail.set(em, c);
+        }
+        const approvedCandStatuses = /* @__PURE__ */ new Set(["approved", "interview_completed", "allocated", "waitlisted"]);
         const out = forms.map((f3) => {
           const prog = programs.find((p) => p.id === f3.programId);
           const subs = submissions.filter((s2) => s2.formId === f3.id);
+          const pendingCount = subs.filter((s2) => {
+            if (s2.status !== "pending") return false;
+            const cand = (s2.candidateId ? candById.get(s2.candidateId) : void 0) ?? (s2.email ? candByEmail.get(s2.email.toLowerCase().trim()) : void 0);
+            if (cand && approvedCandStatuses.has(cand.status)) return false;
+            return true;
+          }).length;
           return {
             ...f3,
             programName: prog?.name ?? null,
             submissionCount: subs.length,
-            pendingCount: subs.filter((s2) => s2.status === "pending").length
+            pendingCount
           };
         });
         res.json(out);
@@ -1106832,26 +1106846,51 @@ var init_application_forms2 = __esm({
       requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator"),
       async (req, res) => {
         const formId = Number(req.params.id);
-        const subs = await db.select({
-          submission: applicationSubmissionsTable,
-          candidateId: candidatesTable.id,
-          candidateCode: candidatesTable.candidateCode,
-          candidateStatus: candidatesTable.status,
-          candidateUnitId: candidatesTable.unitId
-        }).from(applicationSubmissionsTable).leftJoin(
-          candidatesTable,
-          or(
-            eq(candidatesTable.id, applicationSubmissionsTable.candidateId),
-            eq(candidatesTable.email, applicationSubmissionsTable.email)
-          )
-        ).where(and(eq(applicationSubmissionsTable.formId, formId), eq(applicationSubmissionsTable.isMock, req.isMockMode))).orderBy(desc(applicationSubmissionsTable.submittedAt));
-        res.json(subs.map((s2) => ({
-          ...s2.submission,
-          candidateId: s2.candidateId || s2.submission.candidateId || null,
-          candidateCode: s2.candidateCode || s2.submission.candidateCode || null,
-          candidateStatus: s2.candidateStatus || null,
-          candidateUnitId: s2.candidateUnitId || null
-        })));
+        const [subs, allCandidates] = await Promise.all([
+          db.select().from(applicationSubmissionsTable).where(and(eq(applicationSubmissionsTable.formId, formId), eq(applicationSubmissionsTable.isMock, req.isMockMode))).orderBy(desc(applicationSubmissionsTable.submittedAt)),
+          db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean(req.isMockMode)))
+        ]);
+        const statusPriority = {
+          allocated: 5,
+          interview_completed: 4,
+          approved: 3,
+          waitlisted: 2,
+          pending: 1,
+          rejected: 0
+        };
+        const approvedCandStatuses = /* @__PURE__ */ new Set(["approved", "interview_completed", "allocated", "waitlisted"]);
+        const candById = new Map(allCandidates.map((c) => [c.id, c]));
+        const candByEmail = /* @__PURE__ */ new Map();
+        for (const c of allCandidates) {
+          const em = c.email?.toLowerCase().trim();
+          if (!em) continue;
+          const prev = candByEmail.get(em);
+          if (!prev || (statusPriority[c.status] ?? 0) > (statusPriority[prev.status] ?? 0)) {
+            candByEmail.set(em, c);
+          }
+        }
+        const toSyncApprovedIds = [];
+        const payload = subs.map((s2) => {
+          const matchedCand = (s2.candidateId ? candById.get(s2.candidateId) : void 0) ?? (s2.email ? candByEmail.get(s2.email.toLowerCase().trim()) : void 0);
+          let effectiveStatus = s2.status;
+          if (s2.status === "pending" && matchedCand && approvedCandStatuses.has(matchedCand.status)) {
+            effectiveStatus = "approved";
+            toSyncApprovedIds.push(s2.id);
+          }
+          return {
+            ...s2,
+            status: effectiveStatus,
+            candidateId: matchedCand?.id || s2.candidateId || null,
+            candidateCode: matchedCand?.candidateCode || s2.candidateCode || null,
+            candidateStatus: matchedCand?.status || null,
+            candidateUnitId: matchedCand?.unitId || null
+          };
+        });
+        if (toSyncApprovedIds.length > 0) {
+          await db.update(applicationSubmissionsTable).set({ status: "approved", reviewedAt: /* @__PURE__ */ new Date() }).where(inArray(applicationSubmissionsTable.id, toSyncApprovedIds)).catch(() => {
+          });
+        }
+        res.json(payload);
       }
     );
     router7.get(
@@ -1107511,12 +1107550,16 @@ var init_application_forms2 = __esm({
         }
         const [updated] = await db.update(applicationSubmissionsTable).set(updates).where(eq(applicationSubmissionsTable.id, id)).returning();
         if (!updated) return res.status(404).json({ error: "Submission not found" });
-        const existingCandidate = await db.select().from(candidatesTable).where(eq(candidatesTable.email, updated.email));
+        const normalizedEmail = updated.email.toLowerCase().trim();
+        const existingCandidate = await db.select().from(candidatesTable).where(sql`LOWER(TRIM(${candidatesTable.email})) = ${normalizedEmail}`);
         if (existingCandidate.length > 0) {
           await syncSubmissionToCandidateAndDocuments(existingCandidate[0].id, updated);
+          if (!updated.candidateId) {
+            await db.update(applicationSubmissionsTable).set({ candidateId: existingCandidate[0].id }).where(eq(applicationSubmissionsTable.id, updated.id));
+          }
         }
         if (updates.status === "approved" || updates.status === "reviewed") {
-          const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, updated.email));
+          const existing = await db.select().from(candidatesTable).where(sql`LOWER(TRIM(${candidatesTable.email})) = ${normalizedEmail}`);
           let candidateId;
           if (existing.length === 0) {
             const year = (/* @__PURE__ */ new Date()).getFullYear();
@@ -1107525,7 +1107568,7 @@ var init_application_forms2 = __esm({
             const [candidate] = await db.insert(candidatesTable).values({
               candidateCode: code,
               fullName: updated.fullName,
-              email: updated.email,
+              email: normalizedEmail,
               phone: updated.phone ?? null,
               dateOfBirth: updated.dateOfBirth ?? null,
               gender: null,
@@ -1107536,7 +1107579,7 @@ var init_application_forms2 = __esm({
             }).returning();
             candidateId = candidate.id;
             if (updated.specialization && candidate) {
-              const specList = parseSpecializationString(updated.specialization);
+              const specList = Array.from(new Set(parseSpecializationString(updated.specialization)));
               if (Array.isArray(specList) && specList.length > 0) {
                 const specs = await db.select().from(specialitiesTable);
                 let order = 1;
@@ -1107554,6 +1107597,12 @@ var init_application_forms2 = __esm({
             }
           } else {
             candidateId = existing[0].id;
+            if (existing[0].status === "pending") {
+              await db.update(candidatesTable).set({ status: "approved" }).where(eq(candidatesTable.id, candidateId));
+            }
+          }
+          if (updated.candidateId !== candidateId) {
+            await db.update(applicationSubmissionsTable).set({ candidateId }).where(eq(applicationSubmissionsTable.id, updated.id));
           }
           if (updated.specialization) {
             const specList = parseSpecializationString(updated.specialization);
@@ -1107800,13 +1107849,13 @@ var init_application_forms2 = __esm({
         const form = await db.select().from(applicationFormsTable).where(eq(applicationFormsTable.id, sub.formId));
         const programId = form[0]?.programId ?? 1;
         const subEmail = sub.email.toLowerCase().trim();
-        const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, subEmail));
+        const existing = await db.select().from(candidatesTable).where(sql`LOWER(TRIM(${candidatesTable.email})) = ${subEmail}`);
         if (existing.length > 0) {
           const candidateId = existing[0].id;
           await db.update(applicationSubmissionsTable).set({ status: "approved", candidateId, reviewedAt: /* @__PURE__ */ new Date() }).where(eq(applicationSubmissionsTable.id, id));
           await syncSubmissionToCandidateAndDocuments(candidateId, sub);
           if (sub.specialization) {
-            const specList = parseSpecializationString(sub.specialization);
+            const specList = Array.from(new Set(parseSpecializationString(sub.specialization)));
             if (Array.isArray(specList) && specList.length > 0) {
               const specs = await db.select().from(specialitiesTable);
               let order = 1;
@@ -1107824,7 +1107873,7 @@ var init_application_forms2 = __esm({
                       candidateId,
                       specialityId: spec.id,
                       preferenceOrder: order
-                    });
+                    }).onConflictDoNothing();
                   }
                   const existingApp = await db.select().from(applicationsTable).where(
                     and(
@@ -1107949,13 +1107998,13 @@ var init_application_forms2 = __esm({
               const form = await db.select().from(applicationFormsTable).where(eq(applicationFormsTable.id, sub.formId));
               const programId = form[0]?.programId ?? 1;
               const subEmail = sub.email.toLowerCase().trim();
-              const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, subEmail));
+              const existing = await db.select().from(candidatesTable).where(sql`LOWER(TRIM(${candidatesTable.email})) = ${subEmail}`);
               if (existing.length > 0) {
                 const candidateId = existing[0].id;
                 await db.update(applicationSubmissionsTable).set({ status: "approved", candidateId, reviewedAt: /* @__PURE__ */ new Date() }).where(eq(applicationSubmissionsTable.id, id));
                 await syncSubmissionToCandidateAndDocuments(candidateId, sub);
                 if (sub.specialization) {
-                  const specList = parseSpecializationString(sub.specialization);
+                  const specList = Array.from(new Set(parseSpecializationString(sub.specialization)));
                   if (Array.isArray(specList) && specList.length > 0) {
                     const specs = await db.select().from(specialitiesTable);
                     let order = 1;
@@ -1107973,7 +1108022,7 @@ var init_application_forms2 = __esm({
                             candidateId,
                             specialityId: spec.id,
                             preferenceOrder: order
-                          });
+                          }).onConflictDoNothing();
                         }
                         const existingApp = await db.select().from(applicationsTable).where(
                           and(
@@ -1109587,12 +1109636,10 @@ async function fullCandidate(c) {
   const isMindMatterEntry = (i2) => i2.specialityId === null || mmDoctorIds.has(i2.doctorId);
   const mmInterviews = interviews.filter(isMindMatterEntry).sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
   const vivaInterviews = interviews.filter((i2) => !isMindMatterEntry(i2) && i2.specialityId !== null).sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
-  const [sub] = await db.select().from(applicationSubmissionsTable).where(
-    or(
-      eq(applicationSubmissionsTable.candidateId, c.id),
-      eq(applicationSubmissionsTable.email, c.email)
-    )
-  );
+  const matchingSubs = await db.select().from(applicationSubmissionsTable).where(
+    sql`${applicationSubmissionsTable.candidateId} = ${c.id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${c.email}))`
+  ).orderBy(desc(applicationSubmissionsTable.submittedAt));
+  const sub = matchingSubs.find((s2) => s2.candidateId === c.id) ?? matchingSubs[0];
   const mcqAttempts = attempts.filter((a) => {
     const e2 = exams.find((x2) => x2.id === a.examId);
     return e2?.kind === "mcq" && a.score != null;
@@ -1109614,7 +1109661,7 @@ async function fullCandidate(c) {
   const specVivaValues = [...vivaBySpec.values()];
   const interviewScore = specVivaValues.length > 0 ? specVivaValues.reduce((s2, v) => s2 + v, 0) / specVivaValues.length : null;
   const totalScore = mcqScore != null || psychometricScore != null || interviewScore != null ? (mcqScore ?? 0) + (psychometricScore ?? 0) + (interviewScore ?? 0) : null;
-  let resolvedPrefs = prefs.sort((a, b) => a.preferenceOrder - b.preferenceOrder).map((p) => {
+  const rawResolvedPrefs = prefs.sort((a, b) => a.preferenceOrder - b.preferenceOrder).map((p) => {
     const sp = specs.find((s2) => s2.id === p.specialityId);
     const pg2 = sp ? programs.find((g) => g.id === sp.programId) : null;
     return {
@@ -1109626,8 +1109673,20 @@ async function fullCandidate(c) {
       preferenceOrder: p.preferenceOrder
     };
   });
+  const seenPrefKeys = /* @__PURE__ */ new Set();
+  let resolvedPrefs = [];
+  for (const item of rawResolvedPrefs) {
+    const key = item.specialityId > 0 ? `id:${item.specialityId}` : `name:${item.specialityName.toLowerCase().trim()}`;
+    if (!seenPrefKeys.has(key)) {
+      seenPrefKeys.add(key);
+      resolvedPrefs.push({
+        ...item,
+        preferenceOrder: resolvedPrefs.length + 1
+      });
+    }
+  }
   if (resolvedPrefs.length === 0 && sub?.specialization) {
-    const parsedSpecs = parseSpecializationString(sub.specialization);
+    const parsedSpecs = Array.from(new Set(parseSpecializationString(sub.specialization)));
     resolvedPrefs = parsedSpecs.map((specName, index3) => {
       const sp = specs.find((s2) => s2.name.toLowerCase() === specName.toLowerCase());
       const pg2 = sp ? programs.find((g) => g.id === sp.programId) : null;
@@ -1110286,12 +1110345,22 @@ var init_candidates2 = __esm({
       }
       const out = candidates.map((c) => {
         const unit = c.unitId ? unitsMap.get(c.unitId) : null;
-        const prefs = (prefsByCandidate.get(c.id) || []).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
-        let specializations = prefs.map((p) => specsMap.get(p.specialityId)?.name ?? "").filter(Boolean);
+        const rawPrefs = (prefsByCandidate.get(c.id) || []).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
+        const seenPrefIds = /* @__PURE__ */ new Set();
+        const prefs = rawPrefs.filter((p) => {
+          if (seenPrefIds.has(p.specialityId)) return false;
+          seenPrefIds.add(p.specialityId);
+          return true;
+        });
+        let specializations = Array.from(
+          new Set(
+            prefs.map((p) => specsMap.get(p.specialityId)?.name ?? "").filter(Boolean)
+          )
+        );
         if (specializations.length === 0) {
           const sub2 = submissionsByCandidate.get(c.id) || (c.email ? submissionsByEmail.get(c.email.toLowerCase().trim()) : null);
           if (sub2 && sub2.specialization) {
-            specializations = parseSpecializationString(sub2.specialization);
+            specializations = Array.from(new Set(parseSpecializationString(sub2.specialization)));
           }
         }
         const documents = (docsByCandidate.get(c.id) || []).map((d) => ({ id: d.id, docType: d.docType, fileName: d.fileName, fileUrl: d.fileUrl }));
@@ -1110661,7 +1110730,17 @@ var init_candidates2 = __esm({
         });
       }
       if (body.reviewNotes !== void 0) {
-        await db.update(applicationSubmissionsTable).set({ reviewNotes: String(body.reviewNotes) }).where(eq(applicationSubmissionsTable.email, updated.email));
+        await db.update(applicationSubmissionsTable).set({ reviewNotes: String(body.reviewNotes) }).where(sql`${applicationSubmissionsTable.candidateId} = ${id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${updated.email}))`);
+      }
+      if (body.status !== void 0 && updated.status !== before.status) {
+        const syncSubStatus = updated.status === "rejected" ? "rejected" : ["approved", "interview_completed", "allocated", "waitlisted"].includes(updated.status) ? "approved" : null;
+        if (syncSubStatus) {
+          await db.update(applicationSubmissionsTable).set({ status: syncSubStatus, candidateId: id, reviewedAt: /* @__PURE__ */ new Date() }).where(and(
+            sql`(${applicationSubmissionsTable.candidateId} = ${id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${updated.email})))`,
+            eq(applicationSubmissionsTable.status, "pending")
+          )).catch(() => {
+          });
+        }
       }
       const oldStatus = before.status;
       const newStatus = updated.status;
@@ -1110701,7 +1110780,7 @@ var init_candidates2 = __esm({
         return;
       }
       const cleanEmail = email3.toLowerCase().trim();
-      const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, cleanEmail));
+      const existing = await db.select().from(candidatesTable).where(sql`LOWER(TRIM(${candidatesTable.email})) = ${cleanEmail}`);
       if (existing.length > 0) {
         res.status(400).json({ error: "Candidate with this email already exists" });
         return;
@@ -1110725,10 +1110804,11 @@ var init_candidates2 = __esm({
         return;
       }
       const specialityNames = [];
-      if (Array.isArray(specialityIds) && specialityIds.length > 0) {
+      const uniqueSpecIds = Array.isArray(specialityIds) ? Array.from(new Set(specialityIds.map(Number).filter((x2) => x2 > 0))) : [];
+      if (uniqueSpecIds.length > 0) {
         const specs = await db.select().from(specialitiesTable);
         let order = 1;
-        for (const specId of specialityIds) {
+        for (const specId of uniqueSpecIds) {
           const spec = specs.find((s2) => s2.id === specId);
           if (spec) {
             specialityNames.push(spec.name);
@@ -1110736,7 +1110816,7 @@ var init_candidates2 = __esm({
               candidateId: c.id,
               specialityId: spec.id,
               preferenceOrder: order++
-            });
+            }).onConflictDoNothing();
             const prefix = spec.code ? spec.code.toUpperCase() : "GEN";
             const year = 2026;
             const countResult = await db.execute(sql`
@@ -1136779,6 +1136859,7 @@ var import_express15 = __toESM(require_express2(), 1);
 init_drizzle_orm();
 init_src();
 init_auth2();
+init_utils5();
 var XLSX4 = __toESM(require_xlsx(), 1);
 var router15 = (0, import_express15.Router)();
 router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
@@ -1136801,7 +1136882,8 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
         ORDER BY ip.is_mind_matter DESC, ip.id ASC
       `);
   const activePanels = panelQuery.rows;
-  const activePanel = (requestedPanelId ? activePanels.find((p) => Number(p.panel_id) === requestedPanelId) : void 0) ?? activePanels[0];
+  const todayStr = (/* @__PURE__ */ new Date()).toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }).replace(/\//g, ".");
+  const activePanel = (requestedPanelId ? activePanels.find((p) => Number(p.panel_id) === requestedPanelId) : void 0) ?? activePanels.find((p) => p.exam_date === todayStr) ?? activePanels[0];
   const specialityId = activePanel?.speciality_id ?? null;
   const panelId = activePanel?.panel_id ?? null;
   let queueEntries = [];
@@ -1136818,7 +1136900,13 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
-      LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status != 'rejected' AND c.is_mock = ${isMockMode}
       ORDER BY c.full_name ASC
     `)).rows;
@@ -1136832,7 +1136920,13 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
                sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
         FROM panel_queue pq
         JOIN candidates c ON c.id = pq.candidate_id
-        LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+        LEFT JOIN LATERAL (
+          SELECT id, pg_qualifications, specialization, photo_url
+          FROM application_submissions s
+          WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+          ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+          LIMIT 1
+        ) sub ON TRUE
         WHERE pq.panel_id = ${panelId} AND c.status != 'rejected' AND c.is_mock = ${isMockMode}
         ORDER BY pq.queue_position ASC, pq.created_at ASC
       `)).rows;
@@ -1136844,7 +1136938,13 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
-      LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(sub.email) = LOWER(c.email))
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status != 'rejected' AND c.is_mock = ${isMockMode}
         AND (
           EXISTS (SELECT 1 FROM candidate_preferences cp WHERE cp.candidate_id = c.id AND cp.speciality_id = ${specialityId})
@@ -1136856,10 +1136956,10 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
               OR (${targetSpecName} = 'medical retina' AND (LOWER(sub.specialization) LIKE '%medical retina%' OR LOWER(sub.specialization) LIKE '%mr%'))
               OR (${targetSpecName} = 'pediatric ophthalmology' AND (LOWER(sub.specialization) LIKE '%pediatric%' OR LOWER(sub.specialization) LIKE '%paediatric%' OR LOWER(sub.specialization) LIKE '%ped%'))
               OR (${targetSpecName} = 'phaco refractive' AND (LOWER(sub.specialization) LIKE '%phaco%' OR LOWER(sub.specialization) LIKE '%pr%'))
-              OR (${targetSpecName} = 'iol fellowship' AND (LOWER(sub.specialization) LIKE '%iol%' OR LOWER(sub.specialization) LIKE '%cataract%'))
+              OR ((${targetSpecName} LIKE '%iol%' OR ${targetSpecName} LIKE '%cataract%') AND (LOWER(sub.specialization) LIKE '%iol%' OR LOWER(sub.specialization) LIKE '%cataract%'))
               OR (${targetSpecName} = 'cornea' AND LOWER(sub.specialization) LIKE '%cornea%')
               OR (${targetSpecName} = 'glaucoma' AND LOWER(sub.specialization) LIKE '%glaucoma%')
-              OR (${targetSpecName} = 'oculoplasty' AND (LOWER(sub.specialization) LIKE '%oculo%' OR LOWER(sub.specialization) LIKE '%op%'))
+              OR (${targetSpecName} LIKE '%oculo%' AND (LOWER(sub.specialization) LIKE '%oculo%' OR LOWER(sub.specialization) LIKE '%op%'))
             )
           )
         )
@@ -1136892,7 +1136992,13 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url, c.created_at
       FROM candidates c
-      LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status IN ('approved', 'interview_completed', 'allocated', 'pending') AND c.is_mock = ${isMockMode}
       ORDER BY c.created_at DESC
       LIMIT 100
@@ -1136978,7 +1137084,7 @@ router15.get("/interviews/assignments", requireAuth, requireRole("doctor", "supe
     };
   }));
 });
-router15.get("/interviews/scores", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router15.get("/interviews/scores", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   const isMockMode = Boolean(req.isMockMode);
   const scores = await db.select().from(interviewScoresTable);
   const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, isMockMode));
@@ -1137427,17 +1137533,41 @@ function buildStyledSheet2(rows, headerColorHex = "0B4A8F") {
   ws["!rows"] = [{ hpt: 22 }, ...Array(numRows).fill({ hpt: 18 })];
   return ws;
 }
-var parseSpecializationString2 = (spec) => {
-  if (!spec) return [];
-  if (spec.startsWith("[") && spec.endsWith("]")) {
-    try {
-      const parsed = JSON.parse(spec);
-      if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
-    } catch {
-    }
+function resolveMatchingSpec(allSpecs, specId, fallbackName) {
+  if (specId) {
+    const found = allSpecs.find((s2) => s2.id === specId);
+    if (found) return found;
   }
-  return spec.split(",").map((s2) => s2.trim()).filter(Boolean);
-};
+  if (!fallbackName) return null;
+  const norm = String(fallbackName).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exact = allSpecs.find((s2) => s2.name.toLowerCase().replace(/[^a-z0-9]/g, "") === norm);
+  if (exact) return exact;
+  if (norm.includes("iol") || norm.includes("cataract")) {
+    return allSpecs.find((s2) => {
+      const sn = s2.name.toLowerCase();
+      return sn.includes("iol") || sn.includes("cataract");
+    }) ?? null;
+  }
+  if (norm.includes("oculo") || norm.includes("orbit")) {
+    return allSpecs.find((s2) => s2.name.toLowerCase().includes("oculo")) ?? null;
+  }
+  if (norm.includes("pediatric") || norm.includes("paediatric")) {
+    return allSpecs.find((s2) => s2.name.toLowerCase().includes("pediatric") || s2.name.toLowerCase().includes("paediatric")) ?? null;
+  }
+  if (norm.includes("phaco")) {
+    return allSpecs.find((s2) => s2.name.toLowerCase().includes("phaco")) ?? null;
+  }
+  if (norm.includes("vitreo")) {
+    return allSpecs.find((s2) => s2.name.toLowerCase().includes("vitreo")) ?? null;
+  }
+  if (norm.includes("medicalretina")) {
+    return allSpecs.find((s2) => s2.name.toLowerCase().includes("medical retina")) ?? null;
+  }
+  return allSpecs.find((s2) => {
+    const sn = s2.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return sn.includes(norm) || norm.includes(sn);
+  }) ?? null;
+}
 router15.get("/interviews/my-scores/export", requireAuth, requireRole("doctor"), async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -1137474,10 +1137604,14 @@ router15.get("/interviews/my-scores/export", requireAuth, requireRole("doctor"),
     res.status(500).json({ error: error40.message || "Failed to export evaluations" });
   }
 });
-router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   try {
-    const specId = req.query["specialityId"] ? Number(req.query["specialityId"]) : void 0;
-    const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean(req.isMockMode)));
+    const specId = req.query["specialityId"] && req.query["specialityId"] !== "all" ? Number(req.query["specialityId"]) : void 0;
+    const segmentFilter = typeof req.query["segment"] === "string" ? req.query["segment"] : "all";
+    const statusFilter = typeof req.query["status"] === "string" ? req.query["status"] : "all";
+    const searchFilter = typeof req.query["search"] === "string" ? req.query["search"].trim().toLowerCase() : "";
+    const rawCandidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean(req.isMockMode)));
+    const candidates = rawCandidates.filter((c) => c.status !== "rejected");
     const allSpecs = await db.select().from(specialitiesTable);
     const allSubmissions = await db.select().from(applicationSubmissionsTable);
     const allBatchCand = await db.select().from(batchCandidatesTable);
@@ -1137501,48 +1137635,45 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
         (p) => p.speciality_id === s2.specialityId && p.doctor_id === s2.doctorId && p.is_mind_matter === true
       );
     };
-    let filteredCandidates = candidates;
-    if (specId !== void 0) {
-      const { candidatePreferencesTable: candidatePreferencesTable2, applicationsTable: applicationsTable2 } = await Promise.resolve().then(() => (init_src(), src_exports));
-      const prefs = await db.select().from(candidatePreferencesTable2).where(eq(candidatePreferencesTable2.specialityId, specId));
-      const apps = await db.select().from(applicationsTable2).where(eq(applicationsTable2.specialityId, specId));
-      const eligibleIds = /* @__PURE__ */ new Set([
-        ...prefs.map((p) => p.candidateId),
-        ...apps.map((a) => a.candidateId)
-      ]);
-      filteredCandidates = candidates.filter((c) => eligibleIds.has(c.id));
-    }
     const rawRows = [];
-    for (const c of filteredCandidates) {
-      const sub = allSubmissions.find((s2) => s2.candidateId === c.id || s2.email.toLowerCase() === c.email.toLowerCase());
+    for (const c of candidates) {
+      const candEmail = (c.email || "").toLowerCase().trim();
+      const sub = allSubmissions.find((s2) => s2.candidateId === c.id) ?? allSubmissions.find((s2) => (s2.email || "").toLowerCase().trim() === candEmail);
       const candidateApps = allApps.filter((app2) => app2.candidateId === c.id);
       const candidatePrefs = allPrefs.filter((p) => p.candidateId === c.id).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
-      const seenSpecIds = /* @__PURE__ */ new Set();
+      const seenSpecKeys = /* @__PURE__ */ new Set();
       let candidateSpecs = [];
+      const pushSpec = (spObj, fallbackName) => {
+        const sp = spObj ? spObj : resolveMatchingSpec(allSpecs, void 0, fallbackName);
+        const resolvedName = sp?.name ?? fallbackName ?? "General";
+        const key = sp?.id ? `id:${sp.id}` : `name:${resolvedName.toLowerCase().trim()}`;
+        if (seenSpecKeys.has(key)) return;
+        seenSpecKeys.add(key);
+        candidateSpecs.push(sp ?? { id: null, name: resolvedName, code: "GEN" });
+      };
       for (const p of candidatePrefs) {
-        const sp = allSpecs.find((x2) => x2.id === p.specialityId);
-        if (sp && !seenSpecIds.has(sp.id)) {
-          seenSpecIds.add(sp.id);
-          candidateSpecs.push(sp);
-        }
+        const sp = resolveMatchingSpec(allSpecs, p.specialityId);
+        if (sp) pushSpec(sp);
       }
       for (const app2 of candidateApps) {
-        const sp = allSpecs.find((x2) => x2.id === app2.specialityId);
-        if (sp && !seenSpecIds.has(sp.id)) {
-          seenSpecIds.add(sp.id);
-          candidateSpecs.push(sp);
-        }
+        const sp = resolveMatchingSpec(allSpecs, app2.specialityId);
+        if (sp) pushSpec(sp);
       }
       if (candidateSpecs.length === 0 && sub?.specialization) {
-        const parsedNames = parseSpecializationString2(sub.specialization);
-        candidateSpecs = allSpecs.filter((sp) => parsedNames.some((pn) => pn.toLowerCase() === sp.name.toLowerCase()));
+        for (const pn of parseSpecializationString(sub.specialization)) {
+          pushSpec(null, pn);
+        }
       }
       if (candidateSpecs.length === 0) {
         candidateSpecs = [{ id: null, name: "General", code: "GEN" }];
       }
-      if (specId !== void 0) {
-        candidateSpecs = candidateSpecs.filter((sp) => sp.id === specId);
+      if (specId !== void 0 && Number.isFinite(specId)) {
+        const targetSpec = allSpecs.find((s2) => s2.id === specId);
+        candidateSpecs = candidateSpecs.filter(
+          (sp) => sp.id === specId || targetSpec && sp.name?.toLowerCase().trim() === targetSpec.name.toLowerCase().trim()
+        );
       }
+      if (candidateSpecs.length === 0) continue;
       const candAttempts = allAttempts.filter((a) => a.candidateId === c.id && a.submittedAt != null);
       const mcqAtts = candAttempts.filter((a) => examsMap.get(a.examId)?.kind === "mcq" && a.score != null);
       const psyAtts = candAttempts.filter((a) => examsMap.get(a.examId)?.kind?.startsWith("psychometric") && a.score != null);
@@ -1137553,16 +1137684,25 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
       const mmScores = allCandScores.filter((s2) => isMindMatterScore(s2));
       const psychometricScore = mmScores.length > 0 ? mmScores[0].score : c.psychometricScore != null && c.psychometricScore !== "" ? Number(c.psychometricScore) : psyAtts.length > 0 && psyAtts[0].score != null ? psyAtts[0].score : bcRow?.psychometricScore ?? null;
       for (const spec of candidateSpecs) {
-        const vivaScores = allCandScores.filter((s2) => !isMindMatterScore(s2) && (spec.id ? s2.specialityId === spec.id : true));
+        const vivaScores = spec.id ? allCandScores.filter((s2) => !isMindMatterScore(s2) && s2.specialityId === spec.id) : [];
         const override = spec.id ? allOverrides.find((o) => o.candidateId === c.id && o.specialityId === spec.id) : void 0;
         const consensusViva = override ? override.overrideScore : vivaScores.length > 0 ? vivaScores[0].score : null;
         const totalScore = mcqScore != null || consensusViva != null || psychometricScore != null ? (mcqScore ?? 0) + (consensusViva ?? 0) + (psychometricScore ?? 0) : null;
-        const appForSpec = allApps.find((app2) => app2.candidateId === c.id && app2.specialityId === spec.id);
-        const prefForSpec = candidatePrefs.find((p) => p.specialityId === spec.id);
+        const specLower = String(spec.name || "").toLowerCase();
+        const rowSegment = specLower.includes("retina") || specLower.includes("vitreo") ? "Retina" : "Anterior";
+        if (segmentFilter !== "all" && rowSegment !== segmentFilter) continue;
+        if (statusFilter === "scored" && totalScore === null) continue;
+        if (statusFilter === "pending" && consensusViva !== null && mcqScore !== null) continue;
+        if (searchFilter) {
+          const matchesSearch = (c.fullName || "").toLowerCase().includes(searchFilter) || (c.candidateCode || "").toLowerCase().includes(searchFilter) || specLower.includes(searchFilter) || (c.email || "").toLowerCase().includes(searchFilter);
+          if (!matchesSearch) continue;
+        }
+        const appForSpec = spec.id ? allApps.find((app2) => app2.candidateId === c.id && app2.specialityId === spec.id) : void 0;
+        const prefForSpec = spec.id ? candidatePrefs.find((p) => p.specialityId === spec.id) : void 0;
         const status = appForSpec?.status ?? c.status;
         const panel = allPanels.find((p) => {
           const pSpecId = p["speciality_id"] !== void 0 ? p["speciality_id"] : p["specialityId"];
-          return pSpecId != null && Number(pSpecId) === spec.id;
+          return pSpecId != null && spec.id != null && Number(pSpecId) === spec.id;
         });
         const panelName = panel ? `${panel["name"]} (Room ${panel["room_number"] || panel["roomNumber"]})` : "General";
         const vivaEvaluators = [...new Set(vivaScores.map((s2) => allDoctors.find((d) => d.id === s2.doctorId)?.fullName).filter(Boolean))].join(", ") || "Pending";
@@ -1137570,6 +1137710,8 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
         rawRows.push({
           "Candidate Name": c.fullName,
           "Candidate Code": c.candidateCode,
+          "Email": c.email || "\u2014",
+          "Phone": c.phone || "\u2014",
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "\u2014",
           "MCQ Marks (/40)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "\u2014",
@@ -1137577,7 +1137719,6 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
           "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "\u2014",
           "Total (/100)": totalScore != null ? Number(totalScore.toFixed(2)) : null,
           "Rank": 0,
-          // Will be filled after sorting
           "Status": status,
           "Panel": panelName,
           "Speciality Panel Doctor": vivaEvaluators,
@@ -1137586,10 +1137727,13 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
       }
     }
     rawRows.sort((a, b) => {
-      if (a["Total (/100)"] === null && b["Total (/100)"] === null) return 0;
+      if (a["Total (/100)"] === null && b["Total (/100)"] === null) {
+        return String(a["Candidate Name"]).localeCompare(String(b["Candidate Name"]));
+      }
       if (a["Total (/100)"] === null) return 1;
       if (b["Total (/100)"] === null) return -1;
-      return b["Total (/100)"] - a["Total (/100)"];
+      const diff = b["Total (/100)"] - a["Total (/100)"];
+      return diff !== 0 ? diff : String(a["Candidate Name"]).localeCompare(String(b["Candidate Name"]));
     });
     let rank = 1;
     for (let i2 = 0; i2 < rawRows.length; i2++) {
@@ -1137602,6 +1137746,8 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
     const finalRows = rawRows.map((row) => ({
       "Candidate Name": row["Candidate Name"],
       "Candidate Code": row["Candidate Code"],
+      "Email": row["Email"],
+      "Phone": row["Phone"],
       "Specialty": row["Specialty"],
       "Preference #": row["Preference #"],
       "MCQ Marks (/40)": row["MCQ Marks (/40)"],
@@ -1137616,7 +1137762,24 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
     }));
     const wb = XLSX4.utils.book_new();
     const sheetTitle = specId !== void 0 ? allSpecs.find((s2) => s2.id === specId)?.name || "Specialized" : "Central Marksheet";
-    const ws = buildStyledSheet2(finalRows, "0B4A8F");
+    const exportHeaders = [
+      "Candidate Name",
+      "Candidate Code",
+      "Email",
+      "Phone",
+      "Specialty",
+      "Preference #",
+      "MCQ Marks (/40)",
+      "Doctor Viva (/50)",
+      "Mind Matter (/10)",
+      "Total (/100)",
+      "Rank",
+      "Status",
+      "Panel",
+      "Speciality Panel Doctor",
+      "Mind Matter Evaluator"
+    ];
+    const ws = finalRows.length > 0 ? buildStyledSheet2(finalRows, "0B4A8F") : XLSX4.utils.json_to_sheet([], { header: exportHeaders });
     XLSX4.utils.book_append_sheet(wb, ws, sheetTitle.substring(0, 31));
     const buffer = XLSX4.write(wb, { type: "buffer", bookType: "xlsx", cellStyles: true });
     const today = (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
@@ -1137627,7 +1137790,7 @@ router15.get("/interviews/scores/export", requireAuth, requireRole("super_admin"
     res.status(500).json({ error: error40.message || "Failed to export marksheet" });
   }
 });
-router15.get("/interviews/scores/specialty-export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router15.get("/interviews/scores/specialty-export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   try {
     const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean(req.isMockMode)));
     const allSpecs = await db.select().from(specialitiesTable);
@@ -1137954,12 +1138117,12 @@ db.execute(sql`ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mind_mat
 });
 async function getPanels(isMockMode = false, programId) {
   const query = programId ? sql`
-        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.created_at
+        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.panelists, ip.station_coordinator, ip.created_at
         FROM interview_panels ip
         WHERE ip.is_mock = ${isMockMode} AND (ip.program_id = ${programId} OR ip.program_id IS NULL)
         ORDER BY ip.exam_date ASC, ip.room_number ASC, ip.name ASC
       ` : sql`
-        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.created_at
+        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.panelists, ip.station_coordinator, ip.created_at
         FROM interview_panels ip
         WHERE ip.is_mock = ${isMockMode}
         ORDER BY ip.exam_date ASC, ip.room_number ASC, ip.name ASC
@@ -1137980,6 +1138143,8 @@ async function getPanels(isMockMode = false, programId) {
     specialityId: p["speciality_id"],
     isActive: p["is_active"],
     isMindMatter: p["is_mind_matter"],
+    panelists: p["panelists"] ?? null,
+    stationCoordinator: p["station_coordinator"] ?? null,
     createdAt: p["created_at"],
     members: members.filter((m2) => m2["panel_id"] === p["id"]).map((m2) => ({
       doctorId: m2["doctor_id"],
@@ -1138003,7 +1138168,7 @@ async function getPanelQueue(panelId) {
 router16.get(
   "/panels",
   requireAuth,
-  requireRole("super_admin", "program_admin", "central_exam_coordinator", "doctor", "display_operator"),
+  requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator", "doctor", "display_operator"),
   async (req, res) => {
     const programId = req.query.programId ? Number(req.query.programId) : null;
     res.json(await getPanels(req.isMockMode, programId));
@@ -1144499,6 +1144664,8 @@ async function synchronizeColumns() {
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mind_matter BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS exam_date TEXT",
+    "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS panelists TEXT",
+    "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS station_coordinator TEXT",
     // interview_panel_members
     "ALTER TABLE interview_panel_members ADD COLUMN IF NOT EXISTS marks_entry_enabled BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE interview_panel_members ADD COLUMN IF NOT EXISTS is_main BOOLEAN NOT NULL DEFAULT FALSE",
@@ -1144558,6 +1144725,24 @@ async function healConstraintsAndIndexes() {
   } catch (err) {
     logger.warn({ err }, "[DB-BOOTSTRAP] Notice on seat_matrix_entries constraint update");
   }
+  try {
+    await db.execute(sql`
+      DELETE FROM candidate_preferences cp
+      USING candidate_preferences cp2
+      WHERE cp.candidate_id = cp2.candidate_id
+        AND cp.speciality_id = cp2.speciality_id
+        AND (cp.preference_order > cp2.preference_order OR (cp.preference_order = cp2.preference_order AND cp.id > cp2.id))
+    `);
+    await db.execute(sql`
+      DELETE FROM applications a
+      USING applications a2
+      WHERE a.candidate_id = a2.candidate_id
+        AND a.speciality_id = a2.speciality_id
+        AND a.id > a2.id
+    `);
+  } catch (err) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Notice deduplicating candidate_preferences / applications");
+  }
   const indexes = [
     "CREATE INDEX IF NOT EXISTS idx_candidates_lower_email ON candidates (LOWER(email))",
     "CREATE INDEX IF NOT EXISTS idx_candidates_status ON candidates(status)",
@@ -1144567,6 +1144752,8 @@ async function healConstraintsAndIndexes() {
     "CREATE INDEX IF NOT EXISTS idx_app_sub_lower_email ON application_submissions (LOWER(email))",
     "CREATE INDEX IF NOT EXISTS idx_application_submissions_form_id ON application_submissions(form_id)",
     "CREATE INDEX IF NOT EXISTS idx_application_submissions_cand_id ON application_submissions(candidate_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_preferences_cand_spec ON candidate_preferences (candidate_id, speciality_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_applications_cand_spec ON applications (candidate_id, speciality_id)",
     "CREATE INDEX IF NOT EXISTS idx_cand_pref_cand_spec ON candidate_preferences (candidate_id, speciality_id)",
     "CREATE INDEX IF NOT EXISTS idx_candidate_preferences_candidate_id ON candidate_preferences(candidate_id)",
     "CREATE INDEX IF NOT EXISTS idx_candidate_preferences_speciality_id ON candidate_preferences(speciality_id)",
@@ -1145138,41 +1145325,188 @@ async function seedAndHealBaselineData() {
     logger.warn({ err }, "[DB-BOOTSTRAP] Specialities deduplication notice (non-fatal)");
   }
   try {
+    await consolidateDuplicateCandidatesAndSyncSubmissions();
+  } catch (err) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Candidate consolidation notice (non-fatal)");
+  }
+  try {
     await seedOfficialStationsAndLogins(jan27Prog.id);
   } catch (err) {
     logger.error({ err }, "[DB-BOOTSTRAP] Failed to seed official stations (non-fatal)");
   }
   logger.info("[DB-BOOTSTRAP] Baseline data seeding and state rework completed.");
 }
+async function consolidateDuplicateCandidatesAndSyncSubmissions() {
+  const allCandidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, false));
+  const statusRank = {
+    allocated: 6,
+    interview_completed: 5,
+    approved: 4,
+    waitlisted: 3,
+    pending: 2,
+    rejected: 1
+  };
+  const byEmail = /* @__PURE__ */ new Map();
+  for (const c of allCandidates) {
+    const email3 = (c.email || "").toLowerCase().trim();
+    if (!email3 || !email3.includes("@")) continue;
+    if (!byEmail.has(email3)) byEmail.set(email3, []);
+    byEmail.get(email3).push(c);
+  }
+  let consolidatedCount = 0;
+  for (const [, group] of byEmail.entries()) {
+    if (group.length <= 1) continue;
+    group.sort((a, b) => {
+      const rankDiff = (statusRank[b.status] ?? 0) - (statusRank[a.status] ?? 0);
+      if (rankDiff !== 0) return rankDiff;
+      const aScore = (a.mcqScore != null ? 1 : 0) + (a.psychometricScore != null ? 1 : 0);
+      const bScore = (b.mcqScore != null ? 1 : 0) + (b.psychometricScore != null ? 1 : 0);
+      if (bScore !== aScore) return bScore - aScore;
+      return a.id - b.id;
+    });
+    const primary = group[0];
+    const secondaries = group.slice(1);
+    let mergedMcq = primary.mcqScore;
+    let mergedPsy = primary.psychometricScore;
+    let mergedUnit = primary.unitId;
+    let mergedPhone = primary.phone;
+    let mergedDob = primary.dateOfBirth;
+    let mergedGender = primary.gender;
+    let mergedQual = primary.qualification;
+    let mergedCollege = primary.collegeName;
+    let mergedAddress = primary.address;
+    for (const sec of secondaries) {
+      if ((mergedMcq == null || mergedMcq === "") && sec.mcqScore != null && sec.mcqScore !== "") mergedMcq = sec.mcqScore;
+      if ((mergedPsy == null || mergedPsy === "") && sec.psychometricScore != null && sec.psychometricScore !== "") mergedPsy = sec.psychometricScore;
+      if (!mergedUnit && sec.unitId) mergedUnit = sec.unitId;
+      if (!mergedPhone && sec.phone) mergedPhone = sec.phone;
+      if (!mergedDob && sec.dateOfBirth) mergedDob = sec.dateOfBirth;
+      if (!mergedGender && sec.gender) mergedGender = sec.gender;
+      if (!mergedQual && sec.qualification) mergedQual = sec.qualification;
+      if (!mergedCollege && sec.collegeName) mergedCollege = sec.collegeName;
+      if (!mergedAddress && sec.address) mergedAddress = sec.address;
+      await db.execute(sql`
+        DELETE FROM candidate_preferences
+        WHERE candidate_id = ${sec.id}
+          AND speciality_id IN (SELECT speciality_id FROM candidate_preferences WHERE candidate_id = ${primary.id})
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        UPDATE candidate_preferences SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        DELETE FROM applications
+        WHERE candidate_id = ${sec.id}
+          AND speciality_id IN (SELECT speciality_id FROM applications WHERE candidate_id = ${primary.id})
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        UPDATE applications SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        DELETE FROM interview_scores s1
+        WHERE s1.candidate_id = ${sec.id}
+          AND EXISTS (
+            SELECT 1 FROM interview_scores s2
+            WHERE s2.candidate_id = ${primary.id}
+              AND ((s1.speciality_id IS NULL AND s2.speciality_id IS NULL) OR s1.speciality_id = s2.speciality_id)
+          )
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        UPDATE interview_scores SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        DELETE FROM panel_queue
+        WHERE candidate_id = ${sec.id}
+          AND panel_id IN (SELECT panel_id FROM panel_queue WHERE candidate_id = ${primary.id})
+      `).catch(() => {
+      });
+      await db.execute(sql`
+        UPDATE panel_queue SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {
+      });
+      await db.execute(sql`UPDATE documents SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE exam_attempts SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE candidate_exam_assignments SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE batch_candidates SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE doctor_assignments SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE viva_score_overrides SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE allocations SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.execute(sql`UPDATE application_submissions SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {
+      });
+      await db.delete(candidatesTable).where(eq(candidatesTable.id, sec.id)).catch(() => {
+      });
+      consolidatedCount++;
+    }
+    await db.update(candidatesTable).set({
+      mcqScore: mergedMcq,
+      psychometricScore: mergedPsy,
+      unitId: mergedUnit,
+      phone: mergedPhone,
+      dateOfBirth: mergedDob,
+      gender: mergedGender,
+      qualification: mergedQual,
+      collegeName: mergedCollege,
+      address: mergedAddress
+    }).where(eq(candidatesTable.id, primary.id)).catch(() => {
+    });
+  }
+  await db.execute(sql`
+    UPDATE application_submissions sub
+    SET status = 'approved',
+        candidate_id = COALESCE(sub.candidate_id, c.id),
+        reviewed_at = COALESCE(sub.reviewed_at, NOW())
+    FROM candidates c
+    WHERE sub.is_mock = FALSE
+      AND c.is_mock = FALSE
+      AND sub.status = 'pending'
+      AND c.status IN ('approved', 'interview_completed', 'allocated', 'waitlisted')
+      AND (sub.candidate_id = c.id OR LOWER(TRIM(sub.email)) = LOWER(TRIM(c.email)))
+  `);
+  if (consolidatedCount > 0) {
+    logger.info(`[DB-BOOTSTRAP] Consolidated ${consolidatedCount} duplicate candidate records by email.`);
+  }
+}
 var STATION_PASSWORD_HASH = "$2b$10$RLBEB1tY9W0HeW/uiELgDOVL2P/Od79JDz3N53D3wGHdaNJEkIm.a";
 var OFFICIAL_STATIONS = [
   // ── 07.12.2026 (Retina & Mind Matters) ──────────────────────────────
-  { date: "07.12.2026", stationName: "Vitreo Retina 1", room: "Class Room 1", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr1", email: "station.vr1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Vitreo Retina 2", room: "Class Room 2", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr2", email: "station.vr2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Medical Retina 1", room: "Anatomy Lab", specialityName: "Medical Retina", isMindMatter: false, username: "mr1", email: "station.mr1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Medical Retina 2", room: "Demo Room", specialityName: "Medical Retina", isMindMatter: false, username: "mr2", email: "station.mr2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 1", room: "Board Room", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 4", room: "Principals Room", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Vitreo Retina 1", room: "Class Room 1", panelists: "Dr Ravishankar & Dr. Divyansh", coordinator: "DOA", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr1", email: "station.vr1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Vitreo Retina 2", room: "Class Room 2", panelists: "Dr. Rajesh & Dr. Ashok", coordinator: "DOA", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr2", email: "station.vr2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Medical Retina 1", room: "Anatomy Lab", panelists: "Dr. Minija & Dr. Suchitra", coordinator: "Latheif", specialityName: "Medical Retina", isMindMatter: false, username: "mr1", email: "station.mr1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Medical Retina 2", room: "Demo Room", panelists: "Dr. Devi Priya & Dr. Swati Padma", coordinator: "Abhishek", specialityName: "Medical Retina", isMindMatter: false, username: "mr2", email: "station.mr2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 1", room: "Board Room", panelists: "Dr. Gokul", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", panelists: "Ms. Sanila", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", panelists: "Ms. Rebecca", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 4", room: "Principals Room", panelists: "Ms. Radhika", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 5", room: "Library", panelists: "Ms. Joice", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" },
   // ── 08.12.2026 (Anterior Segment & Mind Matters) ─────────────────────
-  { date: "08.12.2026", stationName: "Cornea 1", room: "Class Room 1", specialityName: "Cornea", isMindMatter: false, username: "cornea1", email: "station.cornea1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Cornea 2", room: "Class Room 2", specialityName: "Cornea", isMindMatter: false, username: "cornea2", email: "station.cornea2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Phaco Refractive 1", room: "Vision Rehab Comp Skills Lab", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco1", email: "station.phaco1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Phaco Refractive 2", room: "Vision Rehab Recording Lab", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco2", email: "station.phaco2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Glaucoma", room: "Seminar Hall", specialityName: "Glaucoma", isMindMatter: false, username: "glaucoma", email: "station.glaucoma@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Pediatric Ophthalmology", room: "Anatomy Lab", specialityName: "Pediatric Ophthalmology", isMindMatter: false, username: "pediatric", email: "station.pediatric@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Oculoplasty", room: "Demo Room", specialityName: "Oculoplasty", isMindMatter: false, username: "oculoplasty", email: "station.oculoplasty@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 1", room: "Anatomy Lab", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 2", room: "Demo Room", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 3", room: "Seminar Hall", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 4", room: "Class Room 2", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 5", room: "Class Room 1", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol5", email: "station.iol5@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 1", room: "Board Room", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 4", room: "Principals Room", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 5", room: "Vision Rehab Recording Lab", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" }
+  { date: "08.12.2026", stationName: "Cornea 1", room: "Class Room 1", panelists: "Dr. Mallikarjun & Dr. Nisha", coordinator: "DOA", specialityName: "Cornea", isMindMatter: false, username: "cornea1", email: "station.cornea1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Cornea 2", room: "Class Room 2", panelists: "Dr. Prabhakar & Dr. Neeraj", coordinator: "DOA", specialityName: "Cornea", isMindMatter: false, username: "cornea2", email: "station.cornea2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Phaco Refractive 1", room: "Anatomy Lab", panelists: "Dr. Umesh", coordinator: "DNB", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco1", email: "station.phaco1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Phaco Refractive 2", room: "Demo Room", panelists: "Dr. Sudhakar", coordinator: "DNB", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco2", email: "station.phaco2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Glaucoma", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB", specialityName: "Glaucoma", isMindMatter: false, username: "glaucoma", email: "station.glaucoma@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Pediatric Ophthalmology", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "Pediatric Ophthalmology", isMindMatter: false, username: "pediatric", email: "station.pediatric@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Oculoplasty", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "Oculoplasty", isMindMatter: false, username: "oculoplasty", email: "station.oculoplasty@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 1", room: "Vision Rehab Recording Lab", panelists: "Dr. Mahesha & Dr. Vijaybhaskar", coordinator: "DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 2", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 3", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 4", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB / DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 1", room: "Board Room", panelists: "Dr. Gokul", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", panelists: "Ms. Sanila", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", panelists: "Ms. Rebecca", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 4", room: "Principals Room", panelists: "Ms. Radhika", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 5", room: "Library", panelists: "Ms. Joice", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" }
 ];
 async function seedOfficialStationsAndLogins(programId) {
   logger.info("[DB-BOOTSTRAP] Seeding Official Interview Stations & Logins...");
@@ -1145183,6 +1145517,14 @@ async function seedOfficialStationsAndLogins(programId) {
   }
   const candidatesResult = await db.execute(sql`SELECT id FROM candidates WHERE status != 'rejected' AND is_mock = FALSE ORDER BY full_name ASC`);
   const candidateIds = candidatesResult.rows.map((r2) => Number(r2.id));
+  await db.execute(sql`
+    UPDATE interview_panels
+    SET is_active = FALSE
+    WHERE is_mock = FALSE AND program_id = ${programId}
+  `).catch(() => {
+  });
+  await db.update(usersTable).set({ active: false }).where(eq(usersTable.username, "iol5")).catch(() => {
+  });
   for (const st of OFFICIAL_STATIONS) {
     const [existingUser] = await db.select().from(usersTable).where(
       or(eq(usersTable.email, st.email), eq(usersTable.username, st.username))
@@ -1145217,6 +1145559,13 @@ async function seedOfficialStationsAndLogins(programId) {
       const normName2 = st.specialityName.toLowerCase().trim();
       specId = specMap.get(normName2) ?? null;
       if (!specId) {
+        if (normName2.includes("iol")) {
+          specId = specMap.get("cataract & iol") ?? specMap.get("iol fellowship") ?? null;
+        } else if (normName2.includes("oculo")) {
+          specId = specMap.get("orbit & oculoplasty") ?? specMap.get("oculoplasty") ?? null;
+        }
+      }
+      if (!specId) {
         for (const [sName, sId] of specMap.entries()) {
           if (sName.includes(normName2) || normName2.includes(sName)) {
             specId = sId;
@@ -1145227,7 +1145576,8 @@ async function seedOfficialStationsAndLogins(programId) {
     }
     const existingPanels = (await db.execute(sql`
       SELECT id, name, room_number, exam_date FROM interview_panels
-      WHERE name = ${st.stationName} AND room_number = ${st.room} AND (exam_date = ${st.date} OR exam_date IS NULL)
+      WHERE name = ${st.stationName} AND (exam_date = ${st.date} OR exam_date IS NULL) AND is_mock = FALSE
+      ORDER BY (exam_date = ${st.date}) DESC, id ASC
       LIMIT 1
     `)).rows;
     let panelId;
@@ -1145236,16 +1145586,19 @@ async function seedOfficialStationsAndLogins(programId) {
       await db.execute(sql`
         UPDATE interview_panels
         SET program_id = ${programId},
+            room_number = ${st.room},
             speciality_id = ${specId},
             is_mind_matter = ${st.isMindMatter},
             exam_date = ${st.date},
+            panelists = ${st.panelists},
+            station_coordinator = ${st.coordinator},
             is_active = TRUE
         WHERE id = ${panelId}
       `);
     } else {
       const inserted = (await db.execute(sql`
-        INSERT INTO interview_panels (name, room_number, exam_date, program_id, speciality_id, is_mind_matter, is_active, is_mock)
-        VALUES (${st.stationName}, ${st.room}, ${st.date}, ${programId}, ${specId}, ${st.isMindMatter}, TRUE, FALSE)
+        INSERT INTO interview_panels (name, room_number, exam_date, program_id, speciality_id, is_mind_matter, panelists, station_coordinator, is_active, is_mock)
+        VALUES (${st.stationName}, ${st.room}, ${st.date}, ${programId}, ${specId}, ${st.isMindMatter}, ${st.panelists}, ${st.coordinator}, TRUE, FALSE)
         RETURNING id
       `)).rows;
       panelId = Number(inserted[0].id);
@@ -1145270,7 +1145623,7 @@ async function seedOfficialStationsAndLogins(programId) {
       const specMatchedCandidates = (await db.execute(sql`
         SELECT DISTINCT c.id, c.full_name
         FROM candidates c
-        LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(sub.email) = LOWER(c.email))
+        LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(TRIM(sub.email)) = LOWER(TRIM(c.email)))
         WHERE c.status != 'rejected' AND c.is_mock = FALSE
           AND (
             EXISTS (SELECT 1 FROM candidate_preferences cp WHERE cp.candidate_id = c.id AND cp.speciality_id = ${specId})
@@ -1145301,7 +1145654,8 @@ async function seedOfficialStationsAndLogins(programId) {
         });
         await db.execute(sql`
           INSERT INTO candidate_preferences (candidate_id, speciality_id, preference_order)
-          VALUES (${cId}, ${specId}, 1)
+          SELECT ${cId}, ${specId}, COALESCE((SELECT MAX(preference_order) + 1 FROM candidate_preferences WHERE candidate_id = ${cId}), 1)
+          WHERE NOT EXISTS (SELECT 1 FROM candidate_preferences WHERE candidate_id = ${cId} AND speciality_id = ${specId})
           ON CONFLICT DO NOTHING
         `).catch(() => {
         });

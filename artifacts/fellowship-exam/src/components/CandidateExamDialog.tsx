@@ -276,8 +276,8 @@ export function CandidateExamDialog({
     return null;
   };
 
-  // Applied specialities list
-  const rawAppliedList: AppliedSpeciality[] = (candidate?.appliedSpecialities && candidate.appliedSpecialities.length > 0)
+  // Applied specialities list (deduplicated per speciality so repeated preference rows never render duplicate inputs)
+  const unDedupedAppliedList: AppliedSpeciality[] = (candidate?.appliedSpecialities && candidate.appliedSpecialities.length > 0)
     ? candidate.appliedSpecialities
     : (candidate?.preferences && candidate.preferences.length > 0
         ? candidate.preferences.map((p: any, i: number) => ({
@@ -290,7 +290,18 @@ export function CandidateExamDialog({
           }))
         : []);
 
-  const appliedList = [...rawAppliedList];
+  const seenSpecKeys = new Set<string>();
+  const appliedList: AppliedSpeciality[] = [];
+  for (const item of [...unDedupedAppliedList].sort((a, b) => (a.preferenceOrder || 999) - (b.preferenceOrder || 999))) {
+    const normName = (item.specialityName || "").toLowerCase().trim();
+    const key = item.specialityId && Number(item.specialityId) > 0
+      ? `id:${item.specialityId}`
+      : `name:${normName}`;
+    if (!seenSpecKeys.has(key)) {
+      seenSpecKeys.add(key);
+      appliedList.push(item);
+    }
+  }
   if (panelSpecialityId && !appliedList.some(s => s.specialityId === panelSpecialityId)) {
     appliedList.push({
       specialityId: panelSpecialityId,

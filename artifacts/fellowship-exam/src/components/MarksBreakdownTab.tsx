@@ -82,11 +82,20 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
       const rowSpecialities: { specId: number | undefined; specName: string }[] = [];
       const addSpec = (specId?: number | null, fallbackName?: string | null) => {
         if (!specId && !fallbackName) return;
-        const specObj = specId
-          ? specialities.find((s) => s.id === specId)
-          : specialities.find(
-              (s) => s.name.toLowerCase().replace(/[^a-z0-9]/g, "") === String(fallbackName).toLowerCase().replace(/[^a-z0-9]/g, "")
-            );
+        const normFallback = fallbackName ? String(fallbackName).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+        let specObj = specId ? specialities.find((s) => s.id === specId) : undefined;
+        if (!specObj && normFallback) {
+          specObj = specialities.find(
+            (s) => s.name.toLowerCase().replace(/[^a-z0-9]/g, "") === normFallback
+          );
+          if (!specObj && (normFallback.includes("iol") || normFallback.includes("cataract"))) {
+            specObj = specialities.find((s) => s.name.toLowerCase().includes("iol") || s.name.toLowerCase().includes("cataract"));
+          } else if (!specObj && (normFallback.includes("oculo") || normFallback.includes("orbit"))) {
+            specObj = specialities.find((s) => s.name.toLowerCase().includes("oculo"));
+          } else if (!specObj && (normFallback.includes("pediatric") || normFallback.includes("paediatric"))) {
+            specObj = specialities.find((s) => s.name.toLowerCase().includes("pediatric") || s.name.toLowerCase().includes("paediatric"));
+          }
+        }
         const resolvedId = specObj?.id ?? (specId || undefined);
         const resolvedName = specObj?.name ?? (fallbackName ? String(fallbackName) : "General");
         if (rowSpecialities.some((r) => (resolvedId && r.specId === resolvedId) || r.specName.toLowerCase() === resolvedName.toLowerCase())) {
@@ -117,18 +126,23 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
 
       for (let i = 0; i < effectiveSpecs.length; i++) {
         const sp = effectiveSpecs[i]!;
-        const candViva = scores
-          .filter(
-            (s) =>
-              s.candidateId === c.id &&
-              !isMindMatterScore(s) &&
-              (sp.specId ? s.specialityId === sp.specId : true)
-          )
-          .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+        const candViva = sp.specId
+          ? scores
+              .filter(
+                (s) =>
+                  s.candidateId === c.id &&
+                  !isMindMatterScore(s) &&
+                  s.specialityId === sp.specId
+              )
+              .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+          : [];
 
+        const rawCandSpecScore = sp.specId
+          ? (c.specialityScores?.[sp.specId] ?? c.specialityScores?.[String(sp.specId)])
+          : undefined;
         const vivaFromCand =
-          sp.specId && c.specialityScores?.[String(sp.specId)]?.score != null
-            ? Number(c.specialityScores[String(sp.specId)].score)
+          rawCandSpecScore != null
+            ? Number(typeof rawCandSpecScore === "number" ? rawCandSpecScore : rawCandSpecScore?.score)
             : null;
         const viva = candViva.length > 0 ? Number(candViva[0].score) : vivaFromCand;
         const evaluator = candViva.length > 0 ? (candViva[0].doctorName || "Station Panel") : "Pending";
@@ -204,14 +218,20 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
     setExportingExcel(true);
     try {
       const token = localStorage.getItem("fellowship_token");
-      let url = `/api/interviews/scores/export`;
-      if (selectedSpec !== "all") {
-        url += `?specialityId=${selectedSpec}`;
-      }
+      const params = new URLSearchParams();
+      if (selectedSpec !== "all") params.set("specialityId", selectedSpec);
+      if (segmentFilter !== "all") params.set("segment", segmentFilter);
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (search.trim()) params.set("search", search.trim());
+      const qs = params.toString();
+      const url = qs ? `/api/interviews/scores/export?${qs}` : `/api/interviews/scores/export`;
       const res = await fetch(url, {
         headers: { Authorization: token ? `Bearer ${token}` : "" },
       });
-      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.error || `Export failed (${res.status})`);
+      }
       const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");

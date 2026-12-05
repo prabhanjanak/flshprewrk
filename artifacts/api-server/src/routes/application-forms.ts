@@ -270,15 +270,29 @@ router.get(
     const forms = rawForms.filter((f) => f.token !== "JULY2026" && !/july\s*2026/i.test(f.title || ""));
     const programs = await db.select().from(programsTable);
     const submissions = await db.select().from(applicationSubmissionsTable);
+    const allCandidates = await db.select().from(candidatesTable);
+    const candById = new Map(allCandidates.map((c) => [c.id, c]));
+    const candByEmail = new Map<string, typeof allCandidates[0]>();
+    for (const c of allCandidates) {
+      const em = c.email?.toLowerCase().trim();
+      if (em && !candByEmail.has(em)) candByEmail.set(em, c);
+    }
+    const approvedCandStatuses = new Set(["approved", "interview_completed", "allocated", "waitlisted"]);
 
     const out = forms.map((f) => {
       const prog = programs.find((p) => p.id === f.programId);
       const subs = submissions.filter((s) => s.formId === f.id);
+      const pendingCount = subs.filter((s) => {
+        if (s.status !== "pending") return false;
+        const cand = (s.candidateId ? candById.get(s.candidateId) : undefined) ?? (s.email ? candByEmail.get(s.email.toLowerCase().trim()) : undefined);
+        if (cand && approvedCandStatuses.has(cand.status)) return false;
+        return true;
+      }).length;
       return {
         ...f,
         programName: prog?.name ?? null,
         submissionCount: subs.length,
-        pendingCount: subs.filter((s) => s.status === "pending").length,
+        pendingCount,
       };
     });
     res.json(out);
@@ -478,32 +492,70 @@ router.get(
   requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator"),
   async (req: any, res) => {
     const formId = Number(req.params.id);
-    const subs = await db
-      .select({
-        submission: applicationSubmissionsTable,
-        candidateId: candidatesTable.id,
-        candidateCode: candidatesTable.candidateCode,
-        candidateStatus: candidatesTable.status,
-        candidateUnitId: candidatesTable.unitId,
-      })
-      .from(applicationSubmissionsTable)
-      .leftJoin(
-        candidatesTable,
-        or(
-          eq(candidatesTable.id, applicationSubmissionsTable.candidateId),
-          eq(candidatesTable.email, applicationSubmissionsTable.email)
-        )
-      )
-      .where(and(eq(applicationSubmissionsTable.formId, formId), eq(applicationSubmissionsTable.isMock, req.isMockMode)))
-      .orderBy(desc(applicationSubmissionsTable.submittedAt));
+    const [subs, allCandidates] = await Promise.all([
+      db
+        .select()
+        .from(applicationSubmissionsTable)
+        .where(and(eq(applicationSubmissionsTable.formId, formId), eq(applicationSubmissionsTable.isMock, req.isMockMode)))
+        .orderBy(desc(applicationSubmissionsTable.submittedAt)),
+      db
+        .select()
+        .from(candidatesTable)
+        .where(eq(candidatesTable.isMock, Boolean(req.isMockMode))),
+    ]);
 
-    res.json(subs.map(s => ({
-      ...s.submission,
-      candidateId: s.candidateId || s.submission.candidateId || null,
-      candidateCode: s.candidateCode || (s.submission as any).candidateCode || null,
-      candidateStatus: s.candidateStatus || null,
-      candidateUnitId: s.candidateUnitId || null,
-    })));
+    const statusPriority: Record<string, number> = {
+      allocated: 5,
+      interview_completed: 4,
+      approved: 3,
+      waitlisted: 2,
+      pending: 1,
+      rejected: 0,
+    };
+    const approvedCandStatuses = new Set(["approved", "interview_completed", "allocated", "waitlisted"]);
+
+    const candById = new Map(allCandidates.map((c) => [c.id, c]));
+    const candByEmail = new Map<string, typeof allCandidates[0]>();
+    for (const c of allCandidates) {
+      const em = c.email?.toLowerCase().trim();
+      if (!em) continue;
+      const prev = candByEmail.get(em);
+      if (!prev || (statusPriority[c.status] ?? 0) > (statusPriority[prev.status] ?? 0)) {
+        candByEmail.set(em, c);
+      }
+    }
+
+    const toSyncApprovedIds: number[] = [];
+    const payload = subs.map((s) => {
+      const matchedCand =
+        (s.candidateId ? candById.get(s.candidateId) : undefined) ??
+        (s.email ? candByEmail.get(s.email.toLowerCase().trim()) : undefined);
+
+      let effectiveStatus = s.status;
+      if (s.status === "pending" && matchedCand && approvedCandStatuses.has(matchedCand.status)) {
+        effectiveStatus = "approved";
+        toSyncApprovedIds.push(s.id);
+      }
+
+      return {
+        ...s,
+        status: effectiveStatus,
+        candidateId: matchedCand?.id || s.candidateId || null,
+        candidateCode: matchedCand?.candidateCode || (s as any).candidateCode || null,
+        candidateStatus: matchedCand?.status || null,
+        candidateUnitId: matchedCand?.unitId || null,
+      };
+    });
+
+    if (toSyncApprovedIds.length > 0) {
+      await db
+        .update(applicationSubmissionsTable)
+        .set({ status: "approved", reviewedAt: new Date() })
+        .where(inArray(applicationSubmissionsTable.id, toSyncApprovedIds))
+        .catch(() => {});
+    }
+
+    res.json(payload);
   }
 );
 
@@ -1264,14 +1316,26 @@ router.patch(
       .returning();
     if (!updated) return res.status(404).json({ error: "Submission not found" });
 
-    // Sync with existing candidate record if one exists in the system
-    const existingCandidate = await db.select().from(candidatesTable).where(eq(candidatesTable.email, updated.email));
+    // Sync with existing candidate record if one exists in the system (case-insensitive)
+    const normalizedEmail = updated.email.toLowerCase().trim();
+    const existingCandidate = await db
+      .select()
+      .from(candidatesTable)
+      .where(sql`LOWER(TRIM(${candidatesTable.email})) = ${normalizedEmail}`);
     if (existingCandidate.length > 0) {
       await syncSubmissionToCandidateAndDocuments(existingCandidate[0].id, updated);
+      if (!updated.candidateId) {
+        await db.update(applicationSubmissionsTable)
+          .set({ candidateId: existingCandidate[0].id })
+          .where(eq(applicationSubmissionsTable.id, updated.id));
+      }
     }
 
     if (updates.status === "approved" || updates.status === "reviewed") {
-      const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, updated.email));
+      const existing = await db
+        .select()
+        .from(candidatesTable)
+        .where(sql`LOWER(TRIM(${candidatesTable.email})) = ${normalizedEmail}`);
       let candidateId: number;
       if (existing.length === 0) {
         const year = new Date().getFullYear();
@@ -1281,7 +1345,7 @@ router.patch(
         const [candidate] = await db.insert(candidatesTable).values({
           candidateCode: code,
           fullName: updated.fullName,
-          email: updated.email,
+          email: normalizedEmail,
           phone: updated.phone ?? null,
           dateOfBirth: updated.dateOfBirth ?? null,
           gender: null,
@@ -1293,7 +1357,7 @@ router.patch(
         candidateId = candidate!.id;
 
         if (updated.specialization && candidate) {
-          const specList = parseSpecializationString(updated.specialization);
+          const specList = Array.from(new Set(parseSpecializationString(updated.specialization)));
           if (Array.isArray(specList) && specList.length > 0) {
             const specs = await db.select().from(specialitiesTable);
             let order = 1;
@@ -1311,6 +1375,15 @@ router.patch(
         }
       } else {
         candidateId = existing[0]!.id;
+        if (existing[0]!.status === "pending") {
+          await db.update(candidatesTable).set({ status: "approved" }).where(eq(candidatesTable.id, candidateId));
+        }
+      }
+
+      if (updated.candidateId !== candidateId) {
+        await db.update(applicationSubmissionsTable)
+          .set({ candidateId })
+          .where(eq(applicationSubmissionsTable.id, updated.id));
       }
 
       // Ensure Applications exist for this candidateId
@@ -1593,7 +1666,10 @@ router.post(
     const programId = form[0]?.programId ?? 1;
 
     const subEmail = sub.email.toLowerCase().trim();
-    const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, subEmail));
+    const existing = await db
+      .select()
+      .from(candidatesTable)
+      .where(sql`LOWER(TRIM(${candidatesTable.email})) = ${subEmail}`);
     if (existing.length > 0) {
       const candidateId = existing[0]!.id;
       await db.update(applicationSubmissionsTable).set({ status: "approved", candidateId, reviewedAt: new Date() }).where(eq(applicationSubmissionsTable.id, id));
@@ -1601,7 +1677,7 @@ router.post(
       
       // Ensure Preferences and Applications exist for candidate (supporting double-specialty)
       if (sub.specialization) {
-        const specList = parseSpecializationString(sub.specialization);
+        const specList = Array.from(new Set(parseSpecializationString(sub.specialization)));
         if (Array.isArray(specList) && specList.length > 0) {
           const specs = await db.select().from(specialitiesTable);
           let order = 1;
@@ -1619,7 +1695,7 @@ router.post(
                   candidateId,
                   specialityId: spec.id,
                   preferenceOrder: order,
-                });
+                }).onConflictDoNothing();
               }
 
               const existingApp = await db.select().from(applicationsTable).where(
@@ -1769,7 +1845,10 @@ router.post(
           const programId = form[0]?.programId ?? 1;
 
           const subEmail = sub.email.toLowerCase().trim();
-          const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, subEmail));
+          const existing = await db
+            .select()
+            .from(candidatesTable)
+            .where(sql`LOWER(TRIM(${candidatesTable.email})) = ${subEmail}`);
           if (existing.length > 0) {
             const candidateId = existing[0]!.id;
             await db.update(applicationSubmissionsTable).set({ status: "approved", candidateId, reviewedAt: new Date() }).where(eq(applicationSubmissionsTable.id, id));
@@ -1777,7 +1856,7 @@ router.post(
             
             // Ensure Preferences and Applications exist for candidate in bulk approval (supporting double-specialty)
             if (sub.specialization) {
-              const specList = parseSpecializationString(sub.specialization);
+              const specList = Array.from(new Set(parseSpecializationString(sub.specialization)));
               if (Array.isArray(specList) && specList.length > 0) {
                 const specs = await db.select().from(specialitiesTable);
                 let order = 1;
@@ -1795,7 +1874,7 @@ router.post(
                         candidateId,
                         specialityId: spec.id,
                         preferenceOrder: order,
-                      });
+                      }).onConflictDoNothing();
                     }
 
                     const existingApp = await db.select().from(applicationsTable).where(

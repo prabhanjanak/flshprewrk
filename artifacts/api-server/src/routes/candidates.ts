@@ -81,13 +81,15 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     .filter((i) => !isMindMatterEntry(i) && i.specialityId !== null)
     .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
-  // Find linked submission by candidateId or email
-  const [sub] = await db.select().from(applicationSubmissionsTable).where(
-    or(
-      eq(applicationSubmissionsTable.candidateId, c.id),
-      eq(applicationSubmissionsTable.email, c.email)
+  // Find linked submission by candidateId first, then case-insensitive email
+  const matchingSubs = await db
+    .select()
+    .from(applicationSubmissionsTable)
+    .where(
+      sql`${applicationSubmissionsTable.candidateId} = ${c.id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${c.email}))`
     )
-  );
+    .orderBy(desc(applicationSubmissionsTable.submittedAt));
+  const sub = matchingSubs.find((s) => s.candidateId === c.id) ?? matchingSubs[0];
 
   const mcqAttempts = attempts.filter((a) => {
     const e = exams.find((x) => x.id === a.examId);
@@ -129,21 +131,39 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     ? (mcqScore ?? 0) + (psychometricScore ?? 0) + (interviewScore ?? 0)
     : null;
 
-  let resolvedPrefs = prefs.sort((a, b) => a.preferenceOrder - b.preferenceOrder).map((p) => {
-    const sp = specs.find((s) => s.id === p.specialityId);
-    const pg = sp ? programs.find((g) => g.id === sp.programId) : null;
-    return {
-      id: p.id,
-      specialityId: p.specialityId,
-      specialityName: sp?.name ?? "",
-      specialityCode: sp?.code ?? "",
-      programName: pg?.name ?? "",
-      preferenceOrder: p.preferenceOrder,
-    };
-  });
+  const rawResolvedPrefs = prefs
+    .sort((a, b) => a.preferenceOrder - b.preferenceOrder)
+    .map((p) => {
+      const sp = specs.find((s) => s.id === p.specialityId);
+      const pg = sp ? programs.find((g) => g.id === sp.programId) : null;
+      return {
+        id: p.id,
+        specialityId: p.specialityId,
+        specialityName: sp?.name ?? "",
+        specialityCode: sp?.code ?? "",
+        programName: pg?.name ?? "",
+        preferenceOrder: p.preferenceOrder,
+      };
+    });
+
+  // Deduplicate by specialityId / normalized specialityName so repeated preference rows never create duplicate UI score inputs
+  const seenPrefKeys = new Set<string>();
+  let resolvedPrefs: typeof rawResolvedPrefs = [];
+  for (const item of rawResolvedPrefs) {
+    const key = item.specialityId > 0
+      ? `id:${item.specialityId}`
+      : `name:${item.specialityName.toLowerCase().trim()}`;
+    if (!seenPrefKeys.has(key)) {
+      seenPrefKeys.add(key);
+      resolvedPrefs.push({
+        ...item,
+        preferenceOrder: resolvedPrefs.length + 1,
+      });
+    }
+  }
 
   if (resolvedPrefs.length === 0 && sub?.specialization) {
-    const parsedSpecs = parseSpecializationString(sub.specialization);
+    const parsedSpecs = Array.from(new Set(parseSpecializationString(sub.specialization)));
     resolvedPrefs = parsedSpecs.map((specName, index) => {
       const sp = specs.find((s) => s.name.toLowerCase() === specName.toLowerCase());
       const pg = sp ? programs.find((g) => g.id === sp.programId) : null;
@@ -463,15 +483,25 @@ router.get("/candidates", requireAuth, async (req, res) => {
 
   const out = candidates.map((c) => {
     const unit = c.unitId ? unitsMap.get(c.unitId) : null;
-    const prefs = (prefsByCandidate.get(c.id) || [])
+    const rawPrefs = (prefsByCandidate.get(c.id) || [])
       .sort((a, b) => a.preferenceOrder - b.preferenceOrder);
-    let specializations = prefs
-      .map((p) => specsMap.get(p.specialityId)?.name ?? "")
-      .filter(Boolean);
+    const seenPrefIds = new Set<number>();
+    const prefs = rawPrefs.filter((p) => {
+      if (seenPrefIds.has(p.specialityId)) return false;
+      seenPrefIds.add(p.specialityId);
+      return true;
+    });
+    let specializations = Array.from(
+      new Set(
+        prefs
+          .map((p) => specsMap.get(p.specialityId)?.name ?? "")
+          .filter(Boolean)
+      )
+    );
     if (specializations.length === 0) {
       const sub = submissionsByCandidate.get(c.id) || (c.email ? submissionsByEmail.get(c.email.toLowerCase().trim()) : null);
       if (sub && sub.specialization) {
-        specializations = parseSpecializationString(sub.specialization);
+        specializations = Array.from(new Set(parseSpecializationString(sub.specialization)));
       }
     }
     const documents = (docsByCandidate.get(c.id) || [])
@@ -966,7 +996,25 @@ router.patch("/candidates/:candidateId", requireAuth, requireRole("super_admin",
   if (body.reviewNotes !== undefined) {
     await db.update(applicationSubmissionsTable)
       .set({ reviewNotes: String(body.reviewNotes) })
-      .where(eq(applicationSubmissionsTable.email, updated.email));
+      .where(sql`${applicationSubmissionsTable.candidateId} = ${id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${updated.email}))`);
+  }
+
+  // Sync candidate approval/decision status back to pending submissions so approved candidates leave Pending lists
+  if (body.status !== undefined && updated.status !== before.status) {
+    const syncSubStatus = updated.status === "rejected"
+      ? "rejected"
+      : ["approved", "interview_completed", "allocated", "waitlisted"].includes(updated.status)
+        ? "approved"
+        : null;
+    if (syncSubStatus) {
+      await db.update(applicationSubmissionsTable)
+        .set({ status: syncSubStatus, candidateId: id, reviewedAt: new Date() })
+        .where(and(
+          sql`(${applicationSubmissionsTable.candidateId} = ${id} OR LOWER(TRIM(${applicationSubmissionsTable.email})) = LOWER(TRIM(${updated.email})))`,
+          eq(applicationSubmissionsTable.status, "pending")
+        ))
+        .catch(() => {});
+    }
   }
 
   // Track seat matrix: increment on → allocated, decrement on allocated →
@@ -1014,7 +1062,10 @@ router.post("/candidates", requireAuth, requireRole("super_admin", "program_admi
   if (!fullName || !email) { res.status(400).json({ error: "fullName and email required" }); return; }
   
   const cleanEmail = email.toLowerCase().trim();
-  const existing = await db.select().from(candidatesTable).where(eq(candidatesTable.email, cleanEmail));
+  const existing = await db
+    .select()
+    .from(candidatesTable)
+    .where(sql`LOWER(TRIM(${candidatesTable.email})) = ${cleanEmail}`);
   if (existing.length > 0) {
     res.status(400).json({ error: "Candidate with this email already exists" });
     return;
@@ -1031,10 +1082,11 @@ router.post("/candidates", requireAuth, requireRole("super_admin", "program_admi
 
   // Insert candidate speciality preferences & applications
   const specialityNames: string[] = [];
-  if (Array.isArray(specialityIds) && specialityIds.length > 0) {
+  const uniqueSpecIds = Array.isArray(specialityIds) ? Array.from(new Set(specialityIds.map(Number).filter((x) => x > 0))) : [];
+  if (uniqueSpecIds.length > 0) {
     const specs = await db.select().from(specialitiesTable);
     let order = 1;
-    for (const specId of specialityIds) {
+    for (const specId of uniqueSpecIds) {
       const spec = specs.find((s) => s.id === specId);
       if (spec) {
         specialityNames.push(spec.name);
@@ -1042,7 +1094,7 @@ router.post("/candidates", requireAuth, requireRole("super_admin", "program_admi
           candidateId: c.id,
           specialityId: spec.id,
           preferenceOrder: order++,
-        });
+        }).onConflictDoNothing();
 
         // Insert into applicationsTable for relational specialization mapping
         const prefix = spec.code ? spec.code.toUpperCase() : "GEN";

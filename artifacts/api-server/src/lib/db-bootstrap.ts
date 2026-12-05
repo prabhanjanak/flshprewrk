@@ -769,6 +769,8 @@ async function synchronizeColumns(): Promise<void> {
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mind_matter BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS exam_date TEXT",
+    "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS panelists TEXT",
+    "ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS station_coordinator TEXT",
 
     // interview_panel_members
     "ALTER TABLE interview_panel_members ADD COLUMN IF NOT EXISTS marks_entry_enabled BOOLEAN NOT NULL DEFAULT FALSE",
@@ -844,7 +846,27 @@ async function healConstraintsAndIndexes(): Promise<void> {
     logger.warn({ err }, "[DB-BOOTSTRAP] Notice on seat_matrix_entries constraint update");
   }
 
-  // Performance indexes
+  // Deduplicate candidate_preferences & applications before enforcing unique constraints
+  try {
+    await db.execute(sql`
+      DELETE FROM candidate_preferences cp
+      USING candidate_preferences cp2
+      WHERE cp.candidate_id = cp2.candidate_id
+        AND cp.speciality_id = cp2.speciality_id
+        AND (cp.preference_order > cp2.preference_order OR (cp.preference_order = cp2.preference_order AND cp.id > cp2.id))
+    `);
+    await db.execute(sql`
+      DELETE FROM applications a
+      USING applications a2
+      WHERE a.candidate_id = a2.candidate_id
+        AND a.speciality_id = a2.speciality_id
+        AND a.id > a2.id
+    `);
+  } catch (err: any) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Notice deduplicating candidate_preferences / applications");
+  }
+
+  // Performance & uniqueness indexes
   const indexes = [
     "CREATE INDEX IF NOT EXISTS idx_candidates_lower_email ON candidates (LOWER(email))",
     "CREATE INDEX IF NOT EXISTS idx_candidates_status ON candidates(status)",
@@ -856,6 +878,8 @@ async function healConstraintsAndIndexes(): Promise<void> {
     "CREATE INDEX IF NOT EXISTS idx_application_submissions_form_id ON application_submissions(form_id)",
     "CREATE INDEX IF NOT EXISTS idx_application_submissions_cand_id ON application_submissions(candidate_id)",
 
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_candidate_preferences_cand_spec ON candidate_preferences (candidate_id, speciality_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_applications_cand_spec ON applications (candidate_id, speciality_id)",
     "CREATE INDEX IF NOT EXISTS idx_cand_pref_cand_spec ON candidate_preferences (candidate_id, speciality_id)",
     "CREATE INDEX IF NOT EXISTS idx_candidate_preferences_candidate_id ON candidate_preferences(candidate_id)",
     "CREATE INDEX IF NOT EXISTS idx_candidate_preferences_speciality_id ON candidate_preferences(speciality_id)",
@@ -1526,6 +1550,14 @@ async function seedAndHealBaselineData(): Promise<void> {
     logger.warn({ err }, "[DB-BOOTSTRAP] Specialities deduplication notice (non-fatal)");
   }
 
+  // Consolidate duplicate candidate records sharing the exact same non-mock email
+  // and synchronize pending submissions whose candidate is already approved/allocated.
+  try {
+    await consolidateDuplicateCandidatesAndSyncSubmissions();
+  } catch (err: any) {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Candidate consolidation notice (non-fatal)");
+  }
+
   // Seed Official Interview Stations & Tablet Logins for January 2027 intake
   try {
     await seedOfficialStationsAndLogins(jan27Prog.id);
@@ -1536,37 +1568,187 @@ async function seedAndHealBaselineData(): Promise<void> {
   logger.info("[DB-BOOTSTRAP] Baseline data seeding and state rework completed.");
 }
 
+async function consolidateDuplicateCandidatesAndSyncSubmissions(): Promise<void> {
+  const allCandidates = await db
+    .select()
+    .from(candidatesTable)
+    .where(eq(candidatesTable.isMock, false));
+
+  const statusRank: Record<string, number> = {
+    allocated: 6,
+    interview_completed: 5,
+    approved: 4,
+    waitlisted: 3,
+    pending: 2,
+    rejected: 1,
+  };
+
+  const byEmail = new Map<string, typeof allCandidates>();
+  for (const c of allCandidates) {
+    const email = (c.email || "").toLowerCase().trim();
+    if (!email || !email.includes("@")) continue;
+    if (!byEmail.has(email)) byEmail.set(email, []);
+    byEmail.get(email)!.push(c);
+  }
+
+  let consolidatedCount = 0;
+  for (const [, group] of byEmail.entries()) {
+    if (group.length <= 1) continue;
+
+    group.sort((a, b) => {
+      const rankDiff = (statusRank[b.status] ?? 0) - (statusRank[a.status] ?? 0);
+      if (rankDiff !== 0) return rankDiff;
+      const aScore = (a.mcqScore != null ? 1 : 0) + (a.psychometricScore != null ? 1 : 0);
+      const bScore = (b.mcqScore != null ? 1 : 0) + (b.psychometricScore != null ? 1 : 0);
+      if (bScore !== aScore) return bScore - aScore;
+      return a.id - b.id;
+    });
+
+    const primary = group[0]!;
+    const secondaries = group.slice(1);
+
+    let mergedMcq = primary.mcqScore;
+    let mergedPsy = primary.psychometricScore;
+    let mergedUnit = primary.unitId;
+    let mergedPhone = primary.phone;
+    let mergedDob = primary.dateOfBirth;
+    let mergedGender = primary.gender;
+    let mergedQual = primary.qualification;
+    let mergedCollege = primary.collegeName;
+    let mergedAddress = primary.address;
+
+    for (const sec of secondaries) {
+      if ((mergedMcq == null || mergedMcq === "") && sec.mcqScore != null && sec.mcqScore !== "") mergedMcq = sec.mcqScore;
+      if ((mergedPsy == null || mergedPsy === "") && sec.psychometricScore != null && sec.psychometricScore !== "") mergedPsy = sec.psychometricScore;
+      if (!mergedUnit && sec.unitId) mergedUnit = sec.unitId;
+      if (!mergedPhone && sec.phone) mergedPhone = sec.phone;
+      if (!mergedDob && sec.dateOfBirth) mergedDob = sec.dateOfBirth;
+      if (!mergedGender && sec.gender) mergedGender = sec.gender;
+      if (!mergedQual && sec.qualification) mergedQual = sec.qualification;
+      if (!mergedCollege && sec.collegeName) mergedCollege = sec.collegeName;
+      if (!mergedAddress && sec.address) mergedAddress = sec.address;
+
+      // Re-point non-conflicting preferences
+      await db.execute(sql`
+        DELETE FROM candidate_preferences
+        WHERE candidate_id = ${sec.id}
+          AND speciality_id IN (SELECT speciality_id FROM candidate_preferences WHERE candidate_id = ${primary.id})
+      `).catch(() => {});
+      await db.execute(sql`
+        UPDATE candidate_preferences SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {});
+
+      // Re-point non-conflicting applications
+      await db.execute(sql`
+        DELETE FROM applications
+        WHERE candidate_id = ${sec.id}
+          AND speciality_id IN (SELECT speciality_id FROM applications WHERE candidate_id = ${primary.id})
+      `).catch(() => {});
+      await db.execute(sql`
+        UPDATE applications SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {});
+
+      // Re-point non-conflicting interview scores (per speciality or Mind Matter NULL)
+      await db.execute(sql`
+        DELETE FROM interview_scores s1
+        WHERE s1.candidate_id = ${sec.id}
+          AND EXISTS (
+            SELECT 1 FROM interview_scores s2
+            WHERE s2.candidate_id = ${primary.id}
+              AND ((s1.speciality_id IS NULL AND s2.speciality_id IS NULL) OR s1.speciality_id = s2.speciality_id)
+          )
+      `).catch(() => {});
+      await db.execute(sql`
+        UPDATE interview_scores SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {});
+
+      // Re-point panel_queue without conflict
+      await db.execute(sql`
+        DELETE FROM panel_queue
+        WHERE candidate_id = ${sec.id}
+          AND panel_id IN (SELECT panel_id FROM panel_queue WHERE candidate_id = ${primary.id})
+      `).catch(() => {});
+      await db.execute(sql`
+        UPDATE panel_queue SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}
+      `).catch(() => {});
+
+      // Re-point remaining FK tables
+      await db.execute(sql`UPDATE documents SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE exam_attempts SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE candidate_exam_assignments SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE batch_candidates SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE doctor_assignments SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE viva_score_overrides SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE allocations SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`UPDATE application_submissions SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+
+      await db.delete(candidatesTable).where(eq(candidatesTable.id, sec.id)).catch(() => {});
+      consolidatedCount++;
+    }
+
+    await db.update(candidatesTable).set({
+      mcqScore: mergedMcq,
+      psychometricScore: mergedPsy,
+      unitId: mergedUnit,
+      phone: mergedPhone,
+      dateOfBirth: mergedDob,
+      gender: mergedGender,
+      qualification: mergedQual,
+      collegeName: mergedCollege,
+      address: mergedAddress,
+    }).where(eq(candidatesTable.id, primary.id)).catch(() => {});
+  }
+
+  // Sync pending application_submissions whose candidate is already approved/interviewed/allocated
+  await db.execute(sql`
+    UPDATE application_submissions sub
+    SET status = 'approved',
+        candidate_id = COALESCE(sub.candidate_id, c.id),
+        reviewed_at = COALESCE(sub.reviewed_at, NOW())
+    FROM candidates c
+    WHERE sub.is_mock = FALSE
+      AND c.is_mock = FALSE
+      AND sub.status = 'pending'
+      AND c.status IN ('approved', 'interview_completed', 'allocated', 'waitlisted')
+      AND (sub.candidate_id = c.id OR LOWER(TRIM(sub.email)) = LOWER(TRIM(c.email)))
+  `);
+
+  if (consolidatedCount > 0) {
+    logger.info(`[DB-BOOTSTRAP] Consolidated ${consolidatedCount} duplicate candidate records by email.`);
+  }
+}
+
 export const STATION_PASSWORD_HASH = "$2b$10$RLBEB1tY9W0HeW/uiELgDOVL2P/Od79JDz3N53D3wGHdaNJEkIm.a"; // Station@2026
 
 export const OFFICIAL_STATIONS = [
   // ── 07.12.2026 (Retina & Mind Matters) ──────────────────────────────
-  { date: "07.12.2026", stationName: "Vitreo Retina 1", room: "Class Room 1", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr1", email: "station.vr1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Vitreo Retina 2", room: "Class Room 2", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr2", email: "station.vr2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Medical Retina 1", room: "Anatomy Lab", specialityName: "Medical Retina", isMindMatter: false, username: "mr1", email: "station.mr1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Medical Retina 2", room: "Demo Room", specialityName: "Medical Retina", isMindMatter: false, username: "mr2", email: "station.mr2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 1", room: "Board Room", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
-  { date: "07.12.2026", stationName: "Mind Matters 4", room: "Principals Room", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Vitreo Retina 1", room: "Class Room 1", panelists: "Dr Ravishankar & Dr. Divyansh", coordinator: "DOA", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr1", email: "station.vr1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Vitreo Retina 2", room: "Class Room 2", panelists: "Dr. Rajesh & Dr. Ashok", coordinator: "DOA", specialityName: "Vitreo Retina", isMindMatter: false, username: "vr2", email: "station.vr2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Medical Retina 1", room: "Anatomy Lab", panelists: "Dr. Minija & Dr. Suchitra", coordinator: "Latheif", specialityName: "Medical Retina", isMindMatter: false, username: "mr1", email: "station.mr1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Medical Retina 2", room: "Demo Room", panelists: "Dr. Devi Priya & Dr. Swati Padma", coordinator: "Abhishek", specialityName: "Medical Retina", isMindMatter: false, username: "mr2", email: "station.mr2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 1", room: "Board Room", panelists: "Dr. Gokul", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", panelists: "Ms. Sanila", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", panelists: "Ms. Rebecca", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 4", room: "Principals Room", panelists: "Ms. Radhika", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "07.12.2026", stationName: "Mind Matters 5", room: "Library", panelists: "Ms. Joice", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" },
 
   // ── 08.12.2026 (Anterior Segment & Mind Matters) ─────────────────────
-  { date: "08.12.2026", stationName: "Cornea 1", room: "Class Room 1", specialityName: "Cornea", isMindMatter: false, username: "cornea1", email: "station.cornea1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Cornea 2", room: "Class Room 2", specialityName: "Cornea", isMindMatter: false, username: "cornea2", email: "station.cornea2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Phaco Refractive 1", room: "Vision Rehab Comp Skills Lab", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco1", email: "station.phaco1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Phaco Refractive 2", room: "Vision Rehab Recording Lab", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco2", email: "station.phaco2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Glaucoma", room: "Seminar Hall", specialityName: "Glaucoma", isMindMatter: false, username: "glaucoma", email: "station.glaucoma@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Pediatric Ophthalmology", room: "Anatomy Lab", specialityName: "Pediatric Ophthalmology", isMindMatter: false, username: "pediatric", email: "station.pediatric@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Oculoplasty", room: "Demo Room", specialityName: "Oculoplasty", isMindMatter: false, username: "oculoplasty", email: "station.oculoplasty@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 1", room: "Anatomy Lab", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 2", room: "Demo Room", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 3", room: "Seminar Hall", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 4", room: "Class Room 2", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "IOL 5", room: "Class Room 1", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol5", email: "station.iol5@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 1", room: "Board Room", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 4", room: "Principals Room", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
-  { date: "08.12.2026", stationName: "Mind Matters 5", room: "Vision Rehab Recording Lab", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Cornea 1", room: "Class Room 1", panelists: "Dr. Mallikarjun & Dr. Nisha", coordinator: "DOA", specialityName: "Cornea", isMindMatter: false, username: "cornea1", email: "station.cornea1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Cornea 2", room: "Class Room 2", panelists: "Dr. Prabhakar & Dr. Neeraj", coordinator: "DOA", specialityName: "Cornea", isMindMatter: false, username: "cornea2", email: "station.cornea2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Phaco Refractive 1", room: "Anatomy Lab", panelists: "Dr. Umesh", coordinator: "DNB", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco1", email: "station.phaco1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Phaco Refractive 2", room: "Demo Room", panelists: "Dr. Sudhakar", coordinator: "DNB", specialityName: "Phaco Refractive", isMindMatter: false, username: "phaco2", email: "station.phaco2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Glaucoma", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB", specialityName: "Glaucoma", isMindMatter: false, username: "glaucoma", email: "station.glaucoma@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Pediatric Ophthalmology", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "Pediatric Ophthalmology", isMindMatter: false, username: "pediatric", email: "station.pediatric@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Oculoplasty", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "Oculoplasty", isMindMatter: false, username: "oculoplasty", email: "station.oculoplasty@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 1", room: "Vision Rehab Recording Lab", panelists: "Dr. Mahesha & Dr. Vijaybhaskar", coordinator: "DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol1", email: "station.iol1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 2", room: "Vision Rehab Comp Skills Lab", panelists: "Dr. Kavitha & Dr. Rajesh Prabu", coordinator: "Abhishek", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol2", email: "station.iol2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 3", room: "Vision Rehab Admin Room", panelists: "Dr Shruti Tara & Dr. SGR", coordinator: "Latheif", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol3", email: "station.iol3@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "IOL 4", room: "Seminar Hall", panelists: "Dr. Ajita & Dr. Meena", coordinator: "DNB / DOA", specialityName: "IOL Fellowship", isMindMatter: false, username: "iol4", email: "station.iol4@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 1", room: "Board Room", panelists: "Dr. Gokul", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm1", email: "station.mm1@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 2", room: "Research Directors Room", panelists: "Ms. Sanila", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm2", email: "station.mm2@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 3", room: "Clinical Research Room", panelists: "Ms. Rebecca", coordinator: "Hari Krishna", specialityName: null, isMindMatter: true, username: "mm3", email: "station.mm3@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 4", room: "Principals Room", panelists: "Ms. Radhika", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm4", email: "station.mm4@sankaraeye.com" },
+  { date: "08.12.2026", stationName: "Mind Matters 5", room: "Library", panelists: "Ms. Joice", coordinator: "DOA", specialityName: null, isMindMatter: true, username: "mm5", email: "station.mm5@sankaraeye.com" },
 ];
 
 async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
@@ -1580,6 +1762,14 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
 
   const candidatesResult = await db.execute(sql`SELECT id FROM candidates WHERE status != 'rejected' AND is_mock = FALSE ORDER BY full_name ASC`);
   const candidateIds = (candidatesResult.rows as Array<{ id: number }>).map(r => Number(r.id));
+
+  // Deactivate removed/obsolete station panels (e.g. IOL 5 from older schedule)
+  await db.execute(sql`
+    UPDATE interview_panels
+    SET is_active = FALSE
+    WHERE is_mock = FALSE AND program_id = ${programId}
+  `).catch(() => {});
+  await db.update(usersTable).set({ active: false }).where(eq(usersTable.username, "iol5")).catch(() => {});
 
   for (const st of OFFICIAL_STATIONS) {
     const [existingUser] = await db.select().from(usersTable).where(
@@ -1618,6 +1808,13 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
       const normName = st.specialityName.toLowerCase().trim();
       specId = specMap.get(normName) ?? null;
       if (!specId) {
+        if (normName.includes("iol")) {
+          specId = specMap.get("cataract & iol") ?? specMap.get("iol fellowship") ?? null;
+        } else if (normName.includes("oculo")) {
+          specId = specMap.get("orbit & oculoplasty") ?? specMap.get("oculoplasty") ?? null;
+        }
+      }
+      if (!specId) {
         for (const [sName, sId] of specMap.entries()) {
           if (sName.includes(normName) || normName.includes(sName)) {
             specId = sId;
@@ -1629,7 +1826,8 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
 
     const existingPanels = (await db.execute(sql`
       SELECT id, name, room_number, exam_date FROM interview_panels
-      WHERE name = ${st.stationName} AND room_number = ${st.room} AND (exam_date = ${st.date} OR exam_date IS NULL)
+      WHERE name = ${st.stationName} AND (exam_date = ${st.date} OR exam_date IS NULL) AND is_mock = FALSE
+      ORDER BY (exam_date = ${st.date}) DESC, id ASC
       LIMIT 1
     `)).rows as Array<{ id: number }>;
 
@@ -1639,16 +1837,19 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
       await db.execute(sql`
         UPDATE interview_panels
         SET program_id = ${programId},
+            room_number = ${st.room},
             speciality_id = ${specId},
             is_mind_matter = ${st.isMindMatter},
             exam_date = ${st.date},
+            panelists = ${st.panelists},
+            station_coordinator = ${st.coordinator},
             is_active = TRUE
         WHERE id = ${panelId}
       `);
     } else {
       const inserted = (await db.execute(sql`
-        INSERT INTO interview_panels (name, room_number, exam_date, program_id, speciality_id, is_mind_matter, is_active, is_mock)
-        VALUES (${st.stationName}, ${st.room}, ${st.date}, ${programId}, ${specId}, ${st.isMindMatter}, TRUE, FALSE)
+        INSERT INTO interview_panels (name, room_number, exam_date, program_id, speciality_id, is_mind_matter, panelists, station_coordinator, is_active, is_mock)
+        VALUES (${st.stationName}, ${st.room}, ${st.date}, ${programId}, ${specId}, ${st.isMindMatter}, ${st.panelists}, ${st.coordinator}, TRUE, FALSE)
         RETURNING id
       `)).rows as Array<{ id: number }>;
       panelId = Number(inserted[0].id);
@@ -1675,7 +1876,7 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
       const specMatchedCandidates = (await db.execute(sql`
         SELECT DISTINCT c.id, c.full_name
         FROM candidates c
-        LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(sub.email) = LOWER(c.email))
+        LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(TRIM(sub.email)) = LOWER(TRIM(c.email)))
         WHERE c.status != 'rejected' AND c.is_mock = FALSE
           AND (
             EXISTS (SELECT 1 FROM candidate_preferences cp WHERE cp.candidate_id = c.id AND cp.speciality_id = ${specId})
@@ -1705,10 +1906,11 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
           ON CONFLICT (panel_id, candidate_id) DO NOTHING
         `).catch(() => {});
 
-        // Ensure candidate_preferences mapping exists
+        // Ensure candidate_preferences mapping exists without duplicates
         await db.execute(sql`
           INSERT INTO candidate_preferences (candidate_id, speciality_id, preference_order)
-          VALUES (${cId}, ${specId}, 1)
+          SELECT ${cId}, ${specId}, COALESCE((SELECT MAX(preference_order) + 1 FROM candidate_preferences WHERE candidate_id = ${cId}), 1)
+          WHERE NOT EXISTS (SELECT 1 FROM candidate_preferences WHERE candidate_id = ${cId} AND speciality_id = ${specId})
           ON CONFLICT DO NOTHING
         `).catch(() => {});
       }

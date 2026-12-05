@@ -19,6 +19,7 @@ import {
   vivaScoreOverridesTable,
 } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { parseSpecializationString } from "../lib/utils";
 import * as XLSX from "xlsx";
 
 const router: Router = Router();
@@ -48,9 +49,12 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
         ORDER BY ip.is_mind_matter DESC, ip.id ASC
       `);
   const activePanels = panelQuery.rows as Array<{ panel_id: number; speciality_id: number | null; speciality_name: string | null; panel_name: string; room_number?: string | null; exam_date?: string | null; is_mind_matter?: boolean }>;
+  const todayStr = new Date().toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }).replace(/\//g, ".");
   const activePanel = (requestedPanelId
     ? activePanels.find((p) => Number(p.panel_id) === requestedPanelId)
-    : undefined) ?? activePanels[0];
+    : undefined)
+    ?? activePanels.find((p) => p.exam_date === todayStr)
+    ?? activePanels[0];
   
   const specialityId = activePanel?.speciality_id ?? null;
   const panelId = activePanel?.panel_id ?? null;
@@ -72,7 +76,13 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
-      LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status != 'rejected' AND c.is_mock = ${isMockMode}
       ORDER BY c.full_name ASC
     `)).rows as Array<Record<string, unknown>>;
@@ -87,7 +97,13 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
                sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
         FROM panel_queue pq
         JOIN candidates c ON c.id = pq.candidate_id
-        LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+        LEFT JOIN LATERAL (
+          SELECT id, pg_qualifications, specialization, photo_url
+          FROM application_submissions s
+          WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+          ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+          LIMIT 1
+        ) sub ON TRUE
         WHERE pq.panel_id = ${panelId} AND c.status != 'rejected' AND c.is_mock = ${isMockMode}
         ORDER BY pq.queue_position ASC, pq.created_at ASC
       `)).rows as Array<Record<string, unknown>>;
@@ -100,7 +116,13 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
-      LEFT JOIN application_submissions sub ON (sub.candidate_id = c.id OR LOWER(sub.email) = LOWER(c.email))
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status != 'rejected' AND c.is_mock = ${isMockMode}
         AND (
           EXISTS (SELECT 1 FROM candidate_preferences cp WHERE cp.candidate_id = c.id AND cp.speciality_id = ${specialityId})
@@ -112,10 +134,10 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
               OR (${targetSpecName} = 'medical retina' AND (LOWER(sub.specialization) LIKE '%medical retina%' OR LOWER(sub.specialization) LIKE '%mr%'))
               OR (${targetSpecName} = 'pediatric ophthalmology' AND (LOWER(sub.specialization) LIKE '%pediatric%' OR LOWER(sub.specialization) LIKE '%paediatric%' OR LOWER(sub.specialization) LIKE '%ped%'))
               OR (${targetSpecName} = 'phaco refractive' AND (LOWER(sub.specialization) LIKE '%phaco%' OR LOWER(sub.specialization) LIKE '%pr%'))
-              OR (${targetSpecName} = 'iol fellowship' AND (LOWER(sub.specialization) LIKE '%iol%' OR LOWER(sub.specialization) LIKE '%cataract%'))
+              OR ((${targetSpecName} LIKE '%iol%' OR ${targetSpecName} LIKE '%cataract%') AND (LOWER(sub.specialization) LIKE '%iol%' OR LOWER(sub.specialization) LIKE '%cataract%'))
               OR (${targetSpecName} = 'cornea' AND LOWER(sub.specialization) LIKE '%cornea%')
               OR (${targetSpecName} = 'glaucoma' AND LOWER(sub.specialization) LIKE '%glaucoma%')
-              OR (${targetSpecName} = 'oculoplasty' AND (LOWER(sub.specialization) LIKE '%oculo%' OR LOWER(sub.specialization) LIKE '%op%'))
+              OR (${targetSpecName} LIKE '%oculo%' AND (LOWER(sub.specialization) LIKE '%oculo%' OR LOWER(sub.specialization) LIKE '%op%'))
             )
           )
         )
@@ -151,7 +173,13 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
              c.psychometric_score,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url, c.created_at
       FROM candidates c
-      LEFT JOIN application_submissions sub ON LOWER(sub.email) = LOWER(c.email)
+      LEFT JOIN LATERAL (
+        SELECT id, pg_qualifications, specialization, photo_url
+        FROM application_submissions s
+        WHERE s.candidate_id = c.id OR LOWER(TRIM(s.email)) = LOWER(TRIM(c.email))
+        ORDER BY (s.candidate_id = c.id) DESC, s.submitted_at DESC
+        LIMIT 1
+      ) sub ON TRUE
       WHERE c.status IN ('approved', 'interview_completed', 'allocated', 'pending') AND c.is_mock = ${isMockMode}
       ORDER BY c.created_at DESC
       LIMIT 100
@@ -247,7 +275,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
 });
 
 // Admin: get all interview scores with candidate/doctor names
-router.get("/interviews/scores", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router.get("/interviews/scores", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   const isMockMode = Boolean((req as any).isMockMode);
   const scores = await db.select().from(interviewScoresTable);
   const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, isMockMode));
@@ -789,17 +817,41 @@ function buildStyledSheet(rows: Record<string, any>[], headerColorHex: string = 
   return ws;
 }
 
-// Helper to parse specialization strings
-const parseSpecializationString = (spec: string | null | undefined): string[] => {
-  if (!spec) return [];
-  if (spec.startsWith("[") && spec.endsWith("]")) {
-    try {
-      const parsed = JSON.parse(spec);
-      if (Array.isArray(parsed)) return parsed.map(String).filter(Boolean);
-    } catch { }
+function resolveMatchingSpec(allSpecs: any[], specId?: number | null, fallbackName?: string | null) {
+  if (specId) {
+    const found = allSpecs.find((s) => s.id === specId);
+    if (found) return found;
   }
-  return spec.split(",").map(s => s.trim()).filter(Boolean);
-};
+  if (!fallbackName) return null;
+  const norm = String(fallbackName).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const exact = allSpecs.find((s) => s.name.toLowerCase().replace(/[^a-z0-9]/g, "") === norm);
+  if (exact) return exact;
+  if (norm.includes("iol") || norm.includes("cataract")) {
+    return allSpecs.find((s) => {
+      const sn = s.name.toLowerCase();
+      return sn.includes("iol") || sn.includes("cataract");
+    }) ?? null;
+  }
+  if (norm.includes("oculo") || norm.includes("orbit")) {
+    return allSpecs.find((s) => s.name.toLowerCase().includes("oculo")) ?? null;
+  }
+  if (norm.includes("pediatric") || norm.includes("paediatric")) {
+    return allSpecs.find((s) => s.name.toLowerCase().includes("pediatric") || s.name.toLowerCase().includes("paediatric")) ?? null;
+  }
+  if (norm.includes("phaco")) {
+    return allSpecs.find((s) => s.name.toLowerCase().includes("phaco")) ?? null;
+  }
+  if (norm.includes("vitreo")) {
+    return allSpecs.find((s) => s.name.toLowerCase().includes("vitreo")) ?? null;
+  }
+  if (norm.includes("medicalretina")) {
+    return allSpecs.find((s) => s.name.toLowerCase().includes("medical retina")) ?? null;
+  }
+  return allSpecs.find((s) => {
+    const sn = s.name.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return sn.includes(norm) || norm.includes(sn);
+  }) ?? null;
+}
 
 // Doctor: download my scoring Excel evaluations list
 router.get("/interviews/my-scores/export", requireAuth, requireRole("doctor"), async (req, res) => {
@@ -845,11 +897,15 @@ router.get("/interviews/my-scores/export", requireAuth, requireRole("doctor"), a
 });
 
 // Admin: download central coordinator master scores sheets
-router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   try {
-    const specId = req.query["specialityId"] ? Number(req.query["specialityId"]) : undefined;
-    
-    const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean((req as any).isMockMode)));
+    const specId = req.query["specialityId"] && req.query["specialityId"] !== "all" ? Number(req.query["specialityId"]) : undefined;
+    const segmentFilter = typeof req.query["segment"] === "string" ? req.query["segment"] : "all";
+    const statusFilter = typeof req.query["status"] === "string" ? req.query["status"] : "all";
+    const searchFilter = typeof req.query["search"] === "string" ? req.query["search"].trim().toLowerCase() : "";
+
+    const rawCandidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean((req as any).isMockMode)));
+    const candidates = rawCandidates.filter((c) => c.status !== "rejected");
     const allSpecs = await db.select().from(specialitiesTable);
     const allSubmissions = await db.select().from(applicationSubmissionsTable);
     const allBatchCand = await db.select().from(batchCandidatesTable);
@@ -870,52 +926,59 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
 
     const isMindMatterScore = (s: { doctorId: number; specialityId: number | null }) => {
       if (s.specialityId === null || s.specialityId === undefined) return true;
-      return allPanels.some(p => 
-        p.speciality_id === s.specialityId && 
-        p.doctor_id === s.doctorId && 
+      return allPanels.some(p =>
+        p.speciality_id === s.specialityId &&
+        p.doctor_id === s.doctorId &&
         p.is_mind_matter === true
       );
     };
 
-    let filteredCandidates = candidates;
-    if (specId !== undefined) {
-      const { candidatePreferencesTable, applicationsTable } = await import("@workspace/db");
-      const prefs = await db.select().from(candidatePreferencesTable).where(eq(candidatePreferencesTable.specialityId, specId));
-      const apps = await db.select().from(applicationsTable).where(eq(applicationsTable.specialityId, specId));
-      const eligibleIds = new Set([
-        ...prefs.map(p => p.candidateId),
-        ...apps.map(a => a.candidateId)
-      ]);
-      filteredCandidates = candidates.filter(c => eligibleIds.has(c.id));
-    }
-    
     const rawRows: any[] = [];
-    for (const c of filteredCandidates) {
-      const sub = allSubmissions.find((s) => s.candidateId === c.id || s.email.toLowerCase() === c.email.toLowerCase());
+    for (const c of candidates) {
+      const candEmail = (c.email || "").toLowerCase().trim();
+      const sub =
+        allSubmissions.find((s) => s.candidateId === c.id) ??
+        allSubmissions.find((s) => (s.email || "").toLowerCase().trim() === candEmail);
       const candidateApps = allApps.filter(app => app.candidateId === c.id);
       const candidatePrefs = allPrefs.filter(p => p.candidateId === c.id).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
 
-      const seenSpecIds = new Set<number>();
+      const seenSpecKeys = new Set<string>();
       let candidateSpecs: any[] = [];
+      const pushSpec = (spObj: any, fallbackName?: string) => {
+        const sp = spObj ? spObj : resolveMatchingSpec(allSpecs, undefined, fallbackName);
+        const resolvedName = sp?.name ?? fallbackName ?? "General";
+        const key = sp?.id ? `id:${sp.id}` : `name:${resolvedName.toLowerCase().trim()}`;
+        if (seenSpecKeys.has(key)) return;
+        seenSpecKeys.add(key);
+        candidateSpecs.push(sp ?? { id: null, name: resolvedName, code: "GEN" });
+      };
+
       for (const p of candidatePrefs) {
-        const sp = allSpecs.find(x => x.id === p.specialityId);
-        if (sp && !seenSpecIds.has(sp.id)) { seenSpecIds.add(sp.id); candidateSpecs.push(sp); }
+        const sp = resolveMatchingSpec(allSpecs, p.specialityId);
+        if (sp) pushSpec(sp);
       }
       for (const app of candidateApps) {
-        const sp = allSpecs.find(x => x.id === app.specialityId);
-        if (sp && !seenSpecIds.has(sp.id)) { seenSpecIds.add(sp.id); candidateSpecs.push(sp); }
+        const sp = resolveMatchingSpec(allSpecs, app.specialityId);
+        if (sp) pushSpec(sp);
       }
       if (candidateSpecs.length === 0 && sub?.specialization) {
-        const parsedNames = parseSpecializationString(sub.specialization);
-        candidateSpecs = allSpecs.filter(sp => parsedNames.some(pn => pn.toLowerCase() === sp.name.toLowerCase()));
+        for (const pn of parseSpecializationString(sub.specialization)) {
+          pushSpec(null, pn);
+        }
       }
       if (candidateSpecs.length === 0) {
         candidateSpecs = [{ id: null, name: "General", code: "GEN" }];
       }
 
-      if (specId !== undefined) {
-        candidateSpecs = candidateSpecs.filter(sp => sp.id === specId);
+      if (specId !== undefined && Number.isFinite(specId)) {
+        const targetSpec = allSpecs.find((s) => s.id === specId);
+        candidateSpecs = candidateSpecs.filter((sp) =>
+          sp.id === specId ||
+          (targetSpec && sp.name?.toLowerCase().trim() === targetSpec.name.toLowerCase().trim())
+        );
       }
+
+      if (candidateSpecs.length === 0) continue;
 
       const candAttempts = allAttempts.filter(a => a.candidateId === c.id && a.submittedAt != null);
       const mcqAtts = candAttempts.filter(a => examsMap.get(a.examId)?.kind === "mcq" && a.score != null);
@@ -941,9 +1004,11 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
           : (psyAtts.length > 0 && psyAtts[0]!.score != null ? psyAtts[0]!.score : (bcRow?.psychometricScore ?? null)));
 
       for (const spec of candidateSpecs) {
-        const vivaScores = allCandScores.filter(s => !isMindMatterScore(s) && (spec.id ? s.specialityId === spec.id : true));
+        // Strict specialityId matching: never leak Viva scores from another speciality when spec.id is null
+        const vivaScores = spec.id
+          ? allCandScores.filter(s => !isMindMatterScore(s) && s.specialityId === spec.id)
+          : [];
         const override = spec.id ? allOverrides.find(o => o.candidateId === c.id && o.specialityId === spec.id) : undefined;
-        // Single consensus panel score (override takes precedence, else latest entered viva score)
         const consensusViva = override
           ? override.overrideScore
           : (vivaScores.length > 0 ? vivaScores[0]!.score : null);
@@ -952,13 +1017,27 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
           ? (mcqScore ?? 0) + (consensusViva ?? 0) + (psychometricScore ?? 0)
           : null;
 
-        const appForSpec = allApps.find(app => app.candidateId === c.id && app.specialityId === spec.id);
-        const prefForSpec = candidatePrefs.find(p => p.specialityId === spec.id);
+        const specLower = String(spec.name || "").toLowerCase();
+        const rowSegment = (specLower.includes("retina") || specLower.includes("vitreo")) ? "Retina" : "Anterior";
+        if (segmentFilter !== "all" && rowSegment !== segmentFilter) continue;
+        if (statusFilter === "scored" && totalScore === null) continue;
+        if (statusFilter === "pending" && consensusViva !== null && mcqScore !== null) continue;
+        if (searchFilter) {
+          const matchesSearch =
+            (c.fullName || "").toLowerCase().includes(searchFilter) ||
+            (c.candidateCode || "").toLowerCase().includes(searchFilter) ||
+            specLower.includes(searchFilter) ||
+            (c.email || "").toLowerCase().includes(searchFilter);
+          if (!matchesSearch) continue;
+        }
+
+        const appForSpec = spec.id ? allApps.find(app => app.candidateId === c.id && app.specialityId === spec.id) : undefined;
+        const prefForSpec = spec.id ? candidatePrefs.find(p => p.specialityId === spec.id) : undefined;
         const status = appForSpec?.status ?? c.status;
 
         const panel = allPanels.find(p => {
           const pSpecId = p["speciality_id"] !== undefined ? p["speciality_id"] : p["specialityId"];
-          return pSpecId != null && Number(pSpecId) === spec.id;
+          return pSpecId != null && spec.id != null && Number(pSpecId) === spec.id;
         });
         const panelName = panel ? `${panel["name"]} (Room ${panel["room_number"] || panel["roomNumber"]})` : "General";
 
@@ -968,13 +1047,15 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
         rawRows.push({
           "Candidate Name": c.fullName,
           "Candidate Code": c.candidateCode,
+          "Email": c.email || "—",
+          "Phone": c.phone || "—",
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "—",
           "MCQ Marks (/40)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "—",
           "Doctor Viva (/50)": consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending",
           "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "—",
           "Total (/100)": totalScore != null ? Number(totalScore.toFixed(2)) : null,
-          "Rank": 0, // Will be filled after sorting
+          "Rank": 0,
           "Status": status,
           "Panel": panelName,
           "Speciality Panel Doctor": vivaEvaluators,
@@ -983,12 +1064,15 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
       }
     }
 
-    // Sort stably: non-null Total first, descending order
+    // Sort stably: non-null Total first, descending order, then candidate name
     rawRows.sort((a, b) => {
-      if (a["Total (/100)"] === null && b["Total (/100)"] === null) return 0;
+      if (a["Total (/100)"] === null && b["Total (/100)"] === null) {
+        return String(a["Candidate Name"]).localeCompare(String(b["Candidate Name"]));
+      }
       if (a["Total (/100)"] === null) return 1;
       if (b["Total (/100)"] === null) return -1;
-      return b["Total (/100)"] - a["Total (/100)"];
+      const diff = b["Total (/100)"] - a["Total (/100)"];
+      return diff !== 0 ? diff : String(a["Candidate Name"]).localeCompare(String(b["Candidate Name"]));
     });
 
     // Populate the Rank column
@@ -1001,10 +1085,11 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
       }
     }
 
-    // Format for display (clean separate columns for Specialty & each Mark)
     const finalRows = rawRows.map(row => ({
       "Candidate Name": row["Candidate Name"],
       "Candidate Code": row["Candidate Code"],
+      "Email": row["Email"],
+      "Phone": row["Phone"],
       "Specialty": row["Specialty"],
       "Preference #": row["Preference #"],
       "MCQ Marks (/40)": row["MCQ Marks (/40)"],
@@ -1019,12 +1104,19 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
     }));
 
     const wb = XLSX.utils.book_new();
-    const sheetTitle = specId !== undefined 
-      ? (allSpecs.find(s => s.id === specId)?.name || "Specialized") 
+    const sheetTitle = specId !== undefined
+      ? (allSpecs.find(s => s.id === specId)?.name || "Specialized")
       : "Central Marksheet";
-    const ws = buildStyledSheet(finalRows, "0B4A8F");
+    const exportHeaders = [
+      "Candidate Name", "Candidate Code", "Email", "Phone", "Specialty", "Preference #",
+      "MCQ Marks (/40)", "Doctor Viva (/50)", "Mind Matter (/10)", "Total (/100)",
+      "Rank", "Status", "Panel", "Speciality Panel Doctor", "Mind Matter Evaluator"
+    ];
+    const ws = finalRows.length > 0
+      ? buildStyledSheet(finalRows, "0B4A8F")
+      : XLSX.utils.json_to_sheet([], { header: exportHeaders });
     XLSX.utils.book_append_sheet(wb, ws, sheetTitle.substring(0, 31));
-    
+
     const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx", cellStyles: true });
     const today = new Date().toISOString().split("T")[0];
     res.setHeader("Content-Disposition", `attachment; filename="Central_Coordinator_Marksheet_${today}.xlsx"`);
@@ -1036,7 +1128,7 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
 });
 
 // Admin: Specialty-wise marks breakdown export (3-sheet workbook)
-router.get("/interviews/scores/specialty-export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator"), async (req, res) => {
+router.get("/interviews/scores/specialty-export", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator"), async (req, res) => {
   try {
     const candidates = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, Boolean((req as any).isMockMode)));
     const allSpecs = await db.select().from(specialitiesTable);

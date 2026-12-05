@@ -19,13 +19,13 @@ db.execute(sql`ALTER TABLE interview_panels ADD COLUMN IF NOT EXISTS is_mind_mat
 async function getPanels(isMockMode: boolean = false, programId?: number | null) {
   const query = programId
     ? sql`
-        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.created_at
+        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.panelists, ip.station_coordinator, ip.created_at
         FROM interview_panels ip
         WHERE ip.is_mock = ${isMockMode} AND (ip.program_id = ${programId} OR ip.program_id IS NULL)
         ORDER BY ip.exam_date ASC, ip.room_number ASC, ip.name ASC
       `
     : sql`
-        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.created_at
+        SELECT ip.id, ip.name, ip.room_number, ip.exam_date, ip.program_id, ip.speciality_id, ip.is_active, ip.is_mind_matter, ip.panelists, ip.station_coordinator, ip.created_at
         FROM interview_panels ip
         WHERE ip.is_mock = ${isMockMode}
         ORDER BY ip.exam_date ASC, ip.room_number ASC, ip.name ASC
@@ -49,6 +49,8 @@ async function getPanels(isMockMode: boolean = false, programId?: number | null)
     specialityId: p["speciality_id"],
     isActive: p["is_active"],
     isMindMatter: p["is_mind_matter"],
+    panelists: p["panelists"] ?? null,
+    stationCoordinator: p["station_coordinator"] ?? null,
     createdAt: p["created_at"],
     members: members
       .filter((m) => m["panel_id"] === p["id"])
@@ -77,7 +79,7 @@ async function getPanelQueue(panelId: number) {
 
 router.get("/panels",
   requireAuth,
-  requireRole("super_admin", "program_admin", "central_exam_coordinator", "doctor", "display_operator" as never),
+  requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "unit_coordinator", "doctor", "display_operator" as never),
   async (req: any, res) => {
     const programId = req.query.programId ? Number(req.query.programId) : null;
     res.json(await getPanels(req.isMockMode, programId));
