@@ -73,7 +73,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
                ELSE 'pending'
              END as queue_status,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score, c.mcq_score,
+             c.psychometric_score, c.mcq_score, c.is_absent,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -93,7 +93,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       qRows = (await db.execute(sql`
         SELECT pq.id as queue_id, pq.candidate_id, pq.status as queue_status, pq.queue_position,
                c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-               c.psychometric_score, c.mcq_score,
+               c.psychometric_score, c.mcq_score, c.is_absent,
                sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
         FROM panel_queue pq
         JOIN candidates c ON c.id = pq.candidate_id
@@ -113,7 +113,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     const prefRows = (await db.execute(sql`
       SELECT DISTINCT c.id as candidate_id, c.id as queue_id, 'pending' as queue_status, 9999 as queue_position,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score, c.mcq_score,
+             c.psychometric_score, c.mcq_score, c.is_absent,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -170,7 +170,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     queueEntries = (await db.execute(sql`
       SELECT DISTINCT c.id as candidate_id, c.id as queue_id, 'pending' as queue_status,
              c.full_name, c.candidate_code, c.email, c.phone, c.qualification, c.college_name, c.status as candidate_status,
-             c.psychometric_score, c.mcq_score,
+             c.psychometric_score, c.mcq_score, c.is_absent,
              sub.id as submission_id, sub.pg_qualifications, sub.specialization, sub.photo_url, c.created_at
       FROM candidates c
       LEFT JOIN LATERAL (
@@ -327,6 +327,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       candidateId,
       candidateName: String(q["full_name"] ?? ""),
       candidateCode: String(q["candidate_code"] ?? ""),
+      isAbsent: Boolean(q["is_absent"]),
       mcqScore,
       specialityId,
       specialityName: activePanel?.speciality_name ?? (allSpecsForCand.length > 0 ? allSpecsForCand.join(", ") : (activePanel?.panel_name ?? "Fellowship Specialty")),
@@ -588,6 +589,11 @@ router.post("/interviews/scores", requireAuth, requireRole("doctor", "super_admi
     specialityId?: number;
   };
   if (!candidateId || score == null) { res.status(400).json({ error: "Missing fields" }); return; }
+
+  const [candCheck] = await db.select({ isAbsent: candidatesTable.isAbsent, fullName: candidatesTable.fullName }).from(candidatesTable).where(eq(candidatesTable.id, candidateId));
+  if (candCheck?.isAbsent) {
+    return res.status(400).json({ error: `${candCheck.fullName} is marked Absent. Super Admin must restore candidate to Present before entering marks.` });
+  }
 
   // 1. Identify active panel(s) for this doctor (or all active panels for super_admin)
   const panelQuery = userRole === "doctor"
@@ -1108,7 +1114,7 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
 
         const appForSpec = spec.id ? allApps.find(app => app.candidateId === c.id && app.specialityId === spec.id) : undefined;
         const prefForSpec = spec.id ? candidatePrefs.find(p => p.specialityId === spec.id) : undefined;
-        const status = appForSpec?.status ?? c.status;
+        const status = c.isAbsent ? "ABSENT" : (appForSpec?.status ?? c.status);
 
         const panel = allPanels.find(p => {
           const pSpecId = p["speciality_id"] !== undefined ? p["speciality_id"] : p["specialityId"];
@@ -1126,21 +1132,23 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
           "Phone": c.phone || "—",
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "—",
-          "MCQ Marks (/40)": mcqScore != null ? Number(mcqScore.toFixed(1)) : "—",
-          "Doctor Viva (/50)": consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending",
-          "Mind Matter (/10)": psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "—",
-          "Total (/100)": totalScore != null ? Number(totalScore.toFixed(2)) : null,
-          "Rank": 0,
+          "MCQ Marks (/40)": c.isAbsent ? "ABSENT" : (mcqScore != null ? Number(mcqScore.toFixed(1)) : "—"),
+          "Doctor Viva (/50)": c.isAbsent ? "ABSENT" : (consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending"),
+          "Mind Matter (/10)": c.isAbsent ? "ABSENT" : (psychometricScore != null ? Number(psychometricScore.toFixed(1)) : "—"),
+          "Total (/100)": c.isAbsent ? null : (totalScore != null ? Number(totalScore.toFixed(2)) : null),
+          "Rank": c.isAbsent ? "ABSENT" : 0,
           "Status": status,
           "Panel": panelName,
           "Speciality Panel Doctor": vivaEvaluators,
           "Mind Matter Evaluator": mmEvaluator,
+          __isAbsent: Boolean(c.isAbsent),
         });
       }
     }
 
-    // Sort stably: non-null Total first, descending order, then candidate name
+    // Sort stably: present with non-null Total first, descending order, absent at bottom
     rawRows.sort((a, b) => {
+      if (a.__isAbsent !== b.__isAbsent) return a.__isAbsent ? 1 : -1;
       if (a["Total (/100)"] === null && b["Total (/100)"] === null) {
         return String(a["Candidate Name"]).localeCompare(String(b["Candidate Name"]));
       }
@@ -1153,7 +1161,11 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
     // Populate the Rank column
     let rank = 1;
     for (let i = 0; i < rawRows.length; i++) {
-      if (rawRows[i]["Total (/100)"] !== null) {
+      const isAbs = Boolean(rawRows[i].__isAbsent);
+      delete rawRows[i].__isAbsent;
+      if (isAbs) {
+        rawRows[i]["Rank"] = "ABSENT";
+      } else if (rawRows[i]["Total (/100)"] !== null) {
         rawRows[i]["Rank"] = rank++;
       } else {
         rawRows[i]["Rank"] = "—";

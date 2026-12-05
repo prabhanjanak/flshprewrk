@@ -61,7 +61,9 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
 
   let candidates = await readDb.select().from(candidatesTable).where(inArray(candidatesTable.id, candidateIds));
   if (typeof isMock === "boolean") {
-    candidates = candidates.filter((c) => c.isMock === isMock && c.status !== "rejected");
+    candidates = candidates.filter((c) => c.isMock === isMock && c.status !== "rejected" && !c.isAbsent);
+  } else {
+    candidates = candidates.filter((c) => c.status !== "rejected" && !c.isAbsent);
   }
   const activeCandIds = candidates.map((c) => c.id);
   if (activeCandIds.length === 0) return [];

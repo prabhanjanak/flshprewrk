@@ -78,10 +78,10 @@ router.get("/dashboard/summary", requireAuth, async (req: any, res) => {
       .from(candidatesTable)
       .where(eq(candidatesTable.isMock, isMock));
 
-    // A candidate belongs to this program ONLY IF they have preferences/applications in its specialities OR submissions in its forms
-    const allCandidates = selectedProgramId
+    // A candidate belongs to this program ONLY IF they have preferences/applications in its specialities OR submissions in its forms (exclude rejected)
+    const allCandidates = (selectedProgramId
       ? allCandidatesRaw.filter((c) => specCandIds.has(c.id) || programSubCandIds.has(c.id) || programSubEmails.has(c.email.toLowerCase().trim()))
-      : allCandidatesRaw;
+      : allCandidatesRaw).filter((c) => c.status !== "rejected");
 
     const candidateIdSet = new Set(allCandidates.map((c) => c.id));
 
@@ -125,10 +125,10 @@ router.get("/dashboard/summary", requireAuth, async (req: any, res) => {
     const totalSeats = activeSpecs.reduce((acc, s) => acc + (s.seats || 0), 0);
     const allocatedCandidates = allCandidates.filter((c) => c.status === "allocated").length;
 
-    // 9. Specialization Metrics
+    // 9. Specialization Metrics (scoped strictly to non-rejected active candidates)
     const specialityMetrics = activeSpecs.map((s) => {
-      const prefCandIds = new Set(allPrefs.filter((p) => p.specialityId === s.id).map((p) => p.candidateId));
-      const appCandIds = new Set(allApps.filter((a) => a.specialityId === s.id).map((a) => a.candidateId));
+      const prefCandIds = new Set(allPrefs.filter((p) => p.specialityId === s.id && candidateIdSet.has(p.candidateId)).map((p) => p.candidateId));
+      const appCandIds = new Set(allApps.filter((a) => a.specialityId === s.id && candidateIdSet.has(a.candidateId)).map((a) => a.candidateId));
       const unionCandIds = new Set([...prefCandIds, ...appCandIds]);
       const applicantCount = unionCandIds.size;
 
@@ -229,6 +229,7 @@ router.get("/dashboard/summary", requireAuth, async (req: any, res) => {
     const approvedCandidatesCount = allCandidates.filter(
       (c) => c.status === "approved" || c.status === "interview_completed" || c.status === "allocated"
     ).length;
+    const absentCount = allCandidates.filter((c) => c.isAbsent).length;
     const pendingCandidatesCount = allCandidates.filter((c) => c.status === "pending").length;
     const interviewCompletedCandidatesCount = allCandidates.filter(
       (c) => c.status === "interview_completed" || c.status === "allocated"
@@ -249,7 +250,8 @@ router.get("/dashboard/summary", requireAuth, async (req: any, res) => {
       selectedProgramName: activeProgram?.name || (selectedProgramId ? "Selected Program" : "All Programs"),
       overall: {
         totalApplicants: allCandidates.length,
-        totalApplications: allApps.length > 0 ? allApps.length : allPrefs.length,
+        totalApplications: specialityMetrics.reduce((acc, m) => acc + m.applicantCount, 0),
+        absentCount,
         currentDate,
       },
       stages: {

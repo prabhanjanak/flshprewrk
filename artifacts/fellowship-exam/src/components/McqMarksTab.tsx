@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "./ui/card";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -9,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import {
   Sparkles, Search, Check, Save, RotateCcw, Download,
   AlertCircle, CheckCircle2, Filter, Users, FileSpreadsheet,
-  ArrowUpDown, Hash, HelpCircle, Loader2
+  ArrowUpDown, Hash, HelpCircle, Loader2, UserX, UserCheck
 } from "lucide-react";
 
 interface Candidate {
@@ -19,11 +20,41 @@ interface Candidate {
   email?: string;
   phone?: string;
   status: string;
+  isAbsent?: boolean;
+  absentReason?: string | null;
   mcqScore?: number | string | null;
   psychometricScore?: number | string | null;
   specializations?: string[];
   applications?: any[];
   preferences?: any[];
+}
+
+function canonicalSpecKey(raw: string): string {
+  const n = raw.toLowerCase().trim();
+  if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || n.includes("cataract and iol") || /\biol\b/.test(n)) return "iol";
+  if (n.includes("oculo") || n.includes("orbit")) return "oculoplasty";
+  if (n.includes("pediatric") || n.includes("paediatric")) return "pediatricophthalmology";
+  if (n.includes("vitreo")) return "vitreoretina";
+  if (n.includes("medical retina")) return "medicalretina";
+  if (n.includes("phaco") || n.includes("refractive")) return "phacorefractive";
+  if (n.includes("glaucoma")) return "glaucoma";
+  if (n.includes("cornea")) return "cornea";
+  return n.replace(/[^a-z0-9]/g, "");
+}
+
+function canonicalSpecDisplay(raw: string): string {
+  const k = canonicalSpecKey(raw);
+  const map: Record<string, string> = {
+    iol: "IOL",
+    oculoplasty: "Oculoplasty",
+    pediatricophthalmology: "Pediatric Ophthalmology",
+    vitreoretina: "Vitreo Retina",
+    medicalretina: "Medical Retina",
+    phacorefractive: "Phaco Refractive",
+    glaucoma: "Glaucoma",
+    cornea: "Cornea",
+  };
+  return map[k] ?? raw.trim();
 }
 
 interface McqMarksTabProps {
@@ -34,6 +65,8 @@ interface McqMarksTabProps {
 }
 
 export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTabProps) {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === "super_admin";
   // Local state for entered marks: candidateId -> string value
   const [marks, setMarks] = useState<Record<number, string>>({});
   // Set of dirty candidate IDs that have unsaved changes
@@ -44,9 +77,37 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   // Search & Filters
   const [search, setSearch] = useState("");
   const [selectedSpec, setSelectedSpec] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<"all" | "missing" | "entered">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "missing" | "entered" | "absent">("all");
   const [sortBy, setSortBy] = useState<"code" | "name" | "score">("code");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+
+  const toggleAbsentMutation = useMutation({
+    mutationFn: async ({ candidateId, isAbsent }: { candidateId: number; isAbsent: boolean }) => {
+      return api.patch<{ success: boolean; isAbsent: boolean }>(`/candidates/${candidateId}/absent`, {
+        isAbsent,
+        reason: isAbsent ? "Marked Absent during Examination / Roll Call" : undefined,
+      });
+    },
+    onSuccess: (res) => {
+      toast({
+        title: res.isAbsent ? "Candidate Marked Absent" : "Candidate Restored to Present",
+        description: res.isAbsent
+          ? "Marks entry disabled for this absent candidate across portals."
+          : "Candidate is marked Present and eligible for evaluation.",
+      });
+      qc.invalidateQueries({ queryKey: ["candidates"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
+      qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
+      qc.invalidateQueries({ queryKey: ["rankings"] });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Failed to Update Attendance",
+        description: err?.response?.data?.error || err?.message || "Permission denied.",
+        variant: "destructive",
+      });
+    },
+  });
 
   // Input refs for keyboard navigation (Tab/Enter moves to next row)
   const inputRefs = useRef<Record<number, HTMLInputElement | null>>({});
@@ -165,36 +226,54 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     }
   };
 
-  // Helper to extract candidate specialties
+  // Helper to extract canonical candidate specialties without duplicates
   const getCandidateSpecs = (c: Candidate): string[] => {
-    const set = new Set<string>();
-    if (c.specializations && Array.isArray(c.specializations)) {
-      c.specializations.forEach((s) => s && set.add(s));
+    const byKey = new Map<string, string>();
+    const pushRaw = (raw: string) => {
+      if (!raw || !raw.trim()) return;
+      const k = canonicalSpecKey(raw);
+      if (!byKey.has(k)) byKey.set(k, canonicalSpecDisplay(raw));
+    };
+    if (c.preferences && Array.isArray(c.preferences)) {
+      c.preferences.forEach((p: any) => p.specialityName && pushRaw(p.specialityName));
     }
     if (c.applications && Array.isArray(c.applications)) {
-      c.applications.forEach((a: any) => a.specialityName && set.add(a.specialityName));
+      c.applications.forEach((a: any) => a.specialityName && pushRaw(a.specialityName));
     }
-    if (c.preferences && Array.isArray(c.preferences)) {
-      c.preferences.forEach((p: any) => p.specialityName && set.add(p.specialityName));
+    if (c.specializations && Array.isArray(c.specializations)) {
+      c.specializations.forEach((s) => s && pushRaw(s));
     }
-    return Array.from(set);
+    return Array.from(byKey.values());
   };
 
   const matchesSpecialityName = (c: Candidate, specName: string): boolean => {
-    const cSpecs = getCandidateSpecs(c).map((s) => s.toLowerCase().trim());
-    const target = specName.toLowerCase().trim();
-    return cSpecs.some((s) => s === target || s.includes(target) || target.includes(s));
+    const targetKey = canonicalSpecKey(specName);
+    return getCandidateSpecs(c).some((s) => canonicalSpecKey(s) === targetKey);
   };
+
+  // Deduplicated canonical specialities list
+  const canonicalSpecialities = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { id: number; name: string; code: string }[] = [];
+    for (const sp of specialities) {
+      const k = canonicalSpecKey(sp.name);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ ...sp, name: canonicalSpecDisplay(sp.name) });
+      }
+    }
+    return out;
+  }, [specialities]);
 
   // Count per speciality for separate tabs
   const specCounts = useMemo(() => {
     const active = candidates.filter((c) => c.status !== "rejected");
     const counts: Record<string, number> = { all: active.length };
-    for (const sp of specialities) {
+    for (const sp of canonicalSpecialities) {
       counts[sp.name] = active.filter((c) => matchesSpecialityName(c, sp.name)).length;
     }
     return counts;
-  }, [candidates, specialities]);
+  }, [candidates, canonicalSpecialities]);
 
   // Filtered and sorted candidate list
   const filteredList = useMemo(() => {
@@ -213,19 +292,16 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
         }
 
         // Speciality filter
-        if (selectedSpec !== "all") {
-          const cSpecs = getCandidateSpecs(c).map((s) => s.toLowerCase());
-          const target = selectedSpec.toLowerCase();
-          if (!cSpecs.some((s) => s === target || s.includes(target) || target.includes(s))) {
-            return false;
-          }
+        if (selectedSpec !== "all" && !matchesSpecialityName(c, selectedSpec)) {
+          return false;
         }
 
-        // Status filter
+        // Status / Attendance filter
         const currentMark = marks[c.id];
         const hasScore = currentMark !== undefined && currentMark !== null && currentMark.trim() !== "";
-        if (statusFilter === "missing" && hasScore) return false;
-        if (statusFilter === "entered" && !hasScore) return false;
+        if (statusFilter === "absent" && !c.isAbsent) return false;
+        if (statusFilter === "missing" && (hasScore || c.isAbsent)) return false;
+        if (statusFilter === "entered" && (!hasScore || c.isAbsent)) return false;
 
         return true;
       })
@@ -247,12 +323,14 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   // KPI Calculations
   const stats = useMemo(() => {
     const activeCandidates = candidates.filter((c) => c.status !== "rejected");
+    const presentCandidates = activeCandidates.filter((c) => !c.isAbsent);
+    const absentCount = activeCandidates.filter((c) => c.isAbsent).length;
     const total = activeCandidates.length;
     let enteredCount = 0;
     let sumScore = 0;
     let highest = 0;
 
-    activeCandidates.forEach((c) => {
+    presentCandidates.forEach((c) => {
       const val = marks[c.id];
       if (val !== undefined && val !== null && val.trim() !== "") {
         const num = parseFloat(val);
@@ -264,11 +342,11 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
       }
     });
 
-    const pending = total - enteredCount;
+    const pending = Math.max(0, presentCandidates.length - enteredCount);
     const avg = enteredCount > 0 ? (sumScore / enteredCount).toFixed(1) : "—";
-    const pct = total > 0 ? Math.round((enteredCount / total) * 100) : 0;
+    const pct = presentCandidates.length > 0 ? Math.round((enteredCount / presentCandidates.length) * 100) : 0;
 
-    return { total, enteredCount, pending, avg, highest: enteredCount > 0 ? highest.toFixed(1) : "—", pct };
+    return { total, absentCount, enteredCount, pending, avg, highest: enteredCount > 0 ? highest.toFixed(1) : "—", pct };
   }, [candidates, marks]);
 
   // Export to CSV
@@ -330,7 +408,9 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
               <Users className="h-3 w-3 text-slate-500" /> Total Applicants
             </span>
             <p className="text-2xl font-black text-slate-900 font-mono">{stats.total}</p>
-            <span className="text-[10px] text-slate-400 font-semibold">Active cohort</span>
+            <span className="text-[10px] text-slate-400 font-semibold">
+              Active cohort{stats.absentCount > 0 ? ` · ${stats.absentCount} Absent` : ""}
+            </span>
           </CardContent>
         </Card>
 
@@ -402,7 +482,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Specialities</SelectItem>
-                {specialities.map((s) => (
+                {canonicalSpecialities.map((s) => (
                   <SelectItem key={s.id} value={s.name}>
                     {s.name}
                   </SelectItem>
@@ -412,13 +492,14 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
 
             {/* Status Filter */}
             <Select value={statusFilter} onValueChange={(v: any) => setStatusFilter(v)}>
-              <SelectTrigger className="w-full md:w-[180px] h-10 rounded-xl border-slate-200 text-xs font-bold">
+              <SelectTrigger className="w-full md:w-[195px] h-10 rounded-xl border-slate-200 text-xs font-bold">
                 <SelectValue placeholder="All Status" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Candidates</SelectItem>
                 <SelectItem value="missing">Pending Entry ({stats.pending})</SelectItem>
                 <SelectItem value="entered">Marks Entered ({stats.enteredCount})</SelectItem>
+                <SelectItem value="absent">Marked Absent ({stats.absentCount})</SelectItem>
               </SelectContent>
             </Select>
 
@@ -475,7 +556,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     {specCounts.all ?? 0}
                   </span>
                 </button>
-                {specialities.map((s) => (
+                {canonicalSpecialities.map((s) => (
                   <button
                     key={s.id}
                     type="button"
@@ -580,7 +661,14 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
 
                         {/* Candidate Name & Contact */}
                         <td className="py-3 px-4">
-                          <p className="font-bold text-slate-900 text-sm">{c.fullName}</p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className={`font-bold text-sm ${c.isAbsent ? "text-slate-400 line-through" : "text-slate-900"}`}>{c.fullName}</p>
+                            {c.isAbsent && (
+                              <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[9px] font-black uppercase px-1.5 py-0">
+                                ABSENT
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-400 truncate max-w-[200px]">
                             {c.email || c.phone || "No contact info"}
                           </p>
@@ -607,6 +695,11 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
 
                         {/* Editable MCQ Score Input */}
                         <td className="py-2.5 px-4">
+                          {c.isAbsent ? (
+                            <div className="text-center text-[11px] font-black uppercase tracking-wider text-rose-600 bg-rose-50 border border-rose-200 rounded-xl py-2.5 px-3">
+                              Marked Absent
+                            </div>
+                          ) : (
                           <div className="flex items-center justify-center gap-2">
                             <div className="relative w-28">
                               <Input
@@ -640,14 +733,19 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                               </span>
                             </div>
                           </div>
-                          {isOutOfBounds && (
+                          )}
+                          {!c.isAbsent && isOutOfBounds && (
                             <p className="text-[10px] font-bold text-red-600 text-center mt-1">Must be 0 – 40</p>
                           )}
                         </td>
 
                         {/* Status Indicator */}
                         <td className="py-3 px-4 text-center">
-                          {isDirty ? (
+                          {c.isAbsent ? (
+                            <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black uppercase px-2 py-0.5">
+                              Absent
+                            </Badge>
+                          ) : isDirty ? (
                             <Badge className="bg-amber-100 text-amber-800 border-amber-300 text-[10px] font-bold px-2 py-0.5">
                               Unsaved
                             </Badge>
@@ -668,19 +766,40 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
 
                         {/* Row Action */}
                         <td className="py-3 px-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={!isDirty || batchSaveMutation.isPending}
-                            onClick={() => handleSaveSingle(c.id)}
-                            className={`h-8 px-2.5 rounded-lg text-xs font-bold gap-1 transition-all ${
-                              isDirty
-                                ? "text-orange-600 hover:text-orange-700 hover:bg-orange-50 bg-orange-50/50"
-                                : "text-slate-300 hover:bg-transparent cursor-not-allowed"
-                            }`}
-                          >
-                            <Save className="h-3.5 w-3.5" /> Save
-                          </Button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            {!c.isAbsent && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={!isDirty || batchSaveMutation.isPending}
+                                onClick={() => handleSaveSingle(c.id)}
+                                className={`h-8 px-2.5 rounded-lg text-xs font-bold gap-1 transition-all ${
+                                  isDirty
+                                    ? "text-orange-600 hover:text-orange-700 hover:bg-orange-50 bg-orange-50/50"
+                                    : "text-slate-300 hover:bg-transparent cursor-not-allowed"
+                                }`}
+                              >
+                                <Save className="h-3.5 w-3.5" /> Save
+                              </Button>
+                            )}
+                            {isSuperAdmin && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={toggleAbsentMutation.isPending}
+                                onClick={() => toggleAbsentMutation.mutate({ candidateId: c.id, isAbsent: !c.isAbsent })}
+                                className={`h-8 px-2.5 rounded-lg text-[11px] font-bold gap-1 cursor-pointer ${
+                                  c.isAbsent
+                                    ? "border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100"
+                                    : "border-rose-200 text-rose-700 bg-rose-50/60 hover:bg-rose-100"
+                                }`}
+                                title={c.isAbsent ? "Restore Candidate to Present (Super Admin)" : "Mark Candidate Absent (Super Admin Only)"}
+                              >
+                                {c.isAbsent ? <UserCheck className="h-3.5 w-3.5" /> : <UserX className="h-3.5 w-3.5" />}
+                                {c.isAbsent ? "Present" : "Absent"}
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );

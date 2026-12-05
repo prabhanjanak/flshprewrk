@@ -16,7 +16,7 @@ import {
   LayoutGrid, Plus, Settings, Users, ArrowRight, CheckCircle2,
   Clock, DoorOpen, UserCheck, X, FileText, Loader2,
   GripVertical, ExternalLink, ShieldAlert,
-  AlertTriangle, HelpCircle, Grid3x3, Sparkles, Calendar, Award
+  AlertTriangle, HelpCircle, Grid3x3, Sparkles, Calendar, Award, UserX
 } from "lucide-react";
 import { useToast } from "../hooks/use-toast";
 import { getCleanObjectPath } from "../lib/utils";
@@ -52,6 +52,7 @@ interface ScoreEntry {
 
 interface DoctorAssignment {
   id: number; candidateId: number; candidateCode: string; candidateName: string;
+  isAbsent?: boolean;
   mcqScore?: number | null;
   status: string; scheduledAt: string | null;
   existingScore: { id: number; score: number; remarks: string | null; submittedAt: string } | null;
@@ -181,6 +182,24 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
     mutationFn: (body: { isEngaged: boolean; candidateId?: number | null }) => api.patch("/panel/status", body),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["panel-my-status"] }); },
     onError: (e: Error) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  const toggleAbsentMutation = useMutation({
+    mutationFn: ({ candidateId, isAbsent }: { candidateId: number; isAbsent: boolean }) =>
+      api.patch<{ success: boolean; isAbsent: boolean }>(`/candidates/${candidateId}/absent`, {
+        isAbsent,
+        reason: isAbsent ? "Marked Absent at Interview Station (Super Admin)" : undefined,
+      }),
+    onSuccess: (res) => {
+      toast({
+        title: res.isAbsent ? "Candidate Marked Absent" : "Candidate Restored to Present",
+        description: res.isAbsent ? "Marks entry disabled for this absent candidate." : "Candidate restored for interview.",
+      });
+      qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
+      qc.invalidateQueries({ queryKey: ["candidates"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
+    },
+    onError: (e: any) => toast({ title: "Failed", description: e?.response?.data?.error || e.message, variant: "destructive" }),
   });
 
   const submitScore = useMutation({
@@ -523,7 +542,11 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                         {a.scheduledAt ? new Date(a.scheduledAt).toLocaleString("en-IN") : "—"}
                       </td>
                       <td className="px-4 py-3">
-                        {a.existingScore ? (
+                        {a.isAbsent ? (
+                          <Badge className="bg-rose-100 text-rose-800 border-rose-300 text-[10px] font-black uppercase">
+                            ABSENT
+                          </Badge>
+                        ) : a.existingScore ? (
                           <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px] font-black font-mono">
                             Score: {a.existingScore.score} / {isMindMatterDoctor ? 10 : 50}
                           </Badge>
@@ -537,16 +560,37 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                         <div className="flex items-center justify-end gap-2">
                           <Button
                             size="sm"
+                            disabled={Boolean(a.isAbsent)}
+                            title={a.isAbsent ? "Candidate marked Absent by Super Admin" : "Open candidate evaluation"}
                             className={`font-bold text-xs gap-1.5 rounded-xl min-h-[44px] px-4 shadow-sm text-white ${
-                              a.existingScore
+                              a.isAbsent
+                                ? "bg-slate-300 text-slate-500 cursor-not-allowed"
+                                : a.existingScore
                                 ? "bg-indigo-600 hover:bg-indigo-700"
                                 : "bg-orange-600 hover:bg-orange-700"
                             }`}
                             onClick={() => setExamCandidateId(a.candidateId)}
                           >
                             <Stethoscope className="h-3.5 w-3.5" />
-                            {a.existingScore ? "Review / Edit Score" : (isMindMatterDoctor ? "Score Mind Matter" : "Examine & Score")}
+                            {a.isAbsent ? "Absent" : a.existingScore ? "Review / Edit Score" : (isMindMatterDoctor ? "Score Mind Matter" : "Examine & Score")}
                           </Button>
+                          {user?.role === "super_admin" && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={toggleAbsentMutation.isPending}
+                              onClick={() => toggleAbsentMutation.mutate({ candidateId: a.candidateId, isAbsent: !a.isAbsent })}
+                              className={`min-h-[44px] rounded-xl text-xs font-bold gap-1 ${
+                                a.isAbsent
+                                  ? "border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100"
+                                  : "border-rose-200 text-rose-700 bg-rose-50 hover:bg-rose-100"
+                              }`}
+                              title={a.isAbsent ? "Restore Present (Super Admin)" : "Mark Absent (Super Admin Only)"}
+                            >
+                              {a.isAbsent ? <UserCheck className="h-3.5 w-3.5" /> : <UserX className="h-3.5 w-3.5" />}
+                              {a.isAbsent ? "Present" : "Absent"}
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>

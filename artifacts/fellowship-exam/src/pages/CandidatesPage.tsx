@@ -17,7 +17,7 @@ import {
   Search, UserPlus, Eye, FolderOpen, ExternalLink, Upload, Filter, 
   ClipboardEdit, Trash2, Building2, CalendarDays, Info, ChevronDown, 
   ChevronUp, Download, Printer, Users, CheckCircle, CheckCircle2, Clock, Loader2,
-  Check, FileText, GitMerge, Edit3, Mail, Award, ArrowRightLeft
+  Check, FileText, GitMerge, Edit3, Mail, Award, ArrowRightLeft, UserX, UserCheck
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useToast } from "../hooks/use-toast";
@@ -36,6 +36,7 @@ interface Candidate {
   specializations: string[]; documents: CandidateDocument[]; createdAt?: string;
   mcqScore?: number | null; psychometricScore?: number | null;
   interviewScore?: number | null; totalScore?: number | null;
+  isAbsent?: boolean; absentReason?: string | null; absentMarkedAt?: string | null;
   photoUrl?: string | null;
   lor1Url?: string | null;
   lor2Url?: string | null;
@@ -792,7 +793,11 @@ export default function CandidatesPage() {
       c.candidateCode.toLowerCase().includes(search.toLowerCase()) ||
       c.email.toLowerCase().includes(search.toLowerCase());
     const matchSpec = specFilter === "all" || normalizedSpecs.includes(specFilter);
-    const matchStatus = statusFilter === "all" || c.status === statusFilter;
+    const matchStatus = statusFilter === "all"
+      ? true
+      : statusFilter === "absent"
+      ? Boolean(c.isAbsent)
+      : c.status === statusFilter;
     
     let matchCategory = true;
     if (categoryFilter !== "all") {
@@ -822,6 +827,27 @@ export default function CandidatesPage() {
    const isEC = user?.role === "exam_coordinator";
    const canManage = isSuperAdmin || user?.role === "program_admin" || isCEC || isEC;
    const canEnterScores = canManage;
+
+   const toggleAbsentMutation = useMutation({
+     mutationFn: ({ candidateId, isAbsent }: { candidateId: number; isAbsent: boolean }) =>
+       api.patch<{ success: boolean; isAbsent: boolean }>(`/candidates/${candidateId}/absent`, {
+         isAbsent,
+         reason: isAbsent ? "Marked Absent by Super Admin" : undefined,
+       }),
+     onSuccess: (res) => {
+       toast({
+         title: res.isAbsent ? "Candidate Marked Absent" : "Candidate Restored to Present",
+         description: res.isAbsent
+           ? "Candidate marked Absent across MCQ, Interview Stations, and Rankings."
+           : "Candidate restored to Present.",
+       });
+       qc.invalidateQueries({ queryKey: ["candidates"] });
+       qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
+       qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
+       qc.invalidateQueries({ queryKey: ["rankings"] });
+     },
+     onError: (e: any) => toast({ title: "Error", description: e?.response?.data?.error || e.message, variant: "destructive" }),
+   });
 
    const { data: activeForms = [] } = useQuery<any[]>({
      queryKey: ["application-forms-active"],
@@ -1094,6 +1120,7 @@ export default function CandidatesPage() {
           { id: "allocated", label: "Allocated", count: candidates.filter(c => c.status === "allocated").length },
           { id: "waitlisted", label: "Waitlisted", count: candidates.filter(c => c.status === "waitlisted").length },
           { id: "rejected", label: "Rejected", count: candidates.filter(c => c.status === "rejected").length },
+          { id: "absent", label: "Absent", count: candidates.filter(c => c.isAbsent).length },
         ].map((st) => {
           const isActive = statusFilter === st.id;
           return (
@@ -1304,6 +1331,11 @@ export default function CandidatesPage() {
                             <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full uppercase font-bold tracking-tight">
                               {c.candidateCode}
                             </span>
+                            {c.isAbsent && (
+                              <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black uppercase px-2 py-0">
+                                ABSENT
+                              </Badge>
+                            )}
                           </span>
                           <div className="flex items-center gap-2 mt-1.5 flex-wrap">
                             <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
@@ -1410,7 +1442,17 @@ export default function CandidatesPage() {
                     </td>
                     <td className="px-6 py-5">
                        <div className="flex flex-col gap-1.5 min-w-[145px] text-xs">
-                         {c.status === "allocated" ? (
+                         {c.isAbsent ? (
+                           <div className="space-y-1">
+                             <Badge className="bg-rose-100 text-rose-800 border-rose-300 font-black text-[11px] px-2.5 py-0.5 shadow-2xs uppercase">
+                               <UserX className="h-3 w-3 mr-1 text-rose-600 inline" />
+                               Absent
+                             </Badge>
+                             <span className="text-[10px] text-rose-700 font-semibold block">
+                               {c.absentReason || "Marked Absent by Super Admin"}
+                             </span>
+                           </div>
+                         ) : c.status === "allocated" ? (
                            <div className="space-y-1">
                              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 font-extrabold text-[11px] px-2.5 py-0.5 shadow-2xs">
                                <CheckCircle2 className="h-3 w-3 mr-1 text-emerald-600 inline" />
@@ -1527,6 +1569,24 @@ export default function CandidatesPage() {
                               title="Modify Candidate Profile & Status"
                             >
                               <Edit3 className="h-3.5 w-3.5 text-blue-600" /> Edit
+                            </Button>
+                          )}
+
+                          {isSuperAdmin && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={toggleAbsentMutation.isPending}
+                              onClick={() => toggleAbsentMutation.mutate({ candidateId: c.id, isAbsent: !c.isAbsent })}
+                              className={`h-8 gap-1.5 text-xs font-bold rounded-xl shadow-2xs ${
+                                c.isAbsent
+                                  ? "text-emerald-700 border-emerald-300 bg-emerald-50 hover:bg-emerald-100"
+                                  : "text-rose-700 border-rose-200 bg-rose-50/60 hover:bg-rose-100"
+                              }`}
+                              title={c.isAbsent ? "Restore Candidate to Present (Super Admin)" : "Mark Candidate Absent (Super Admin Only)"}
+                            >
+                              {c.isAbsent ? <UserCheck className="h-3.5 w-3.5" /> : <UserX className="h-3.5 w-3.5" />}
+                              {c.isAbsent ? "Present" : "Mark Absent"}
                             </Button>
                           )}
 

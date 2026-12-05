@@ -725,6 +725,10 @@ async function synchronizeColumns(): Promise<void> {
     "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS unit_id INTEGER REFERENCES units(id)",
     "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS mcq_score TEXT",
     "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS psychometric_score TEXT",
+    "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS is_absent BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS absent_reason TEXT",
+    "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS absent_marked_by INTEGER",
+    "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS absent_marked_at TIMESTAMP WITH TIME ZONE",
     "ALTER TABLE candidates ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
 
     // application_forms
@@ -1680,6 +1684,151 @@ async function consolidateDuplicateCandidatesAndSyncSubmissions(): Promise<void>
 
   if (consolidatedCount > 0) {
     logger.info(`[DB-BOOTSTRAP] Consolidated ${consolidatedCount} duplicate candidate records by email.`);
+  }
+
+  // Ensure candidate_preferences and unscored applications accurately mirror actual non-rejected submissions
+  const [specsList, subsList, prefsList, scoredRows] = await Promise.all([
+    db.select().from(specialitiesTable),
+    db.execute(sql`
+      SELECT id, candidate_id, email, specialization, status
+      FROM application_submissions
+      WHERE is_mock = FALSE AND status != 'rejected' AND specialization IS NOT NULL AND TRIM(specialization) != ''
+    `),
+    db.execute(sql`SELECT id, candidate_id, speciality_id FROM candidate_preferences`),
+    db.execute(sql`
+      SELECT DISTINCT candidate_id, speciality_id FROM interview_scores WHERE speciality_id IS NOT NULL
+      UNION
+      SELECT DISTINCT candidate_id, speciality_id FROM allocations WHERE speciality_id IS NOT NULL
+      UNION
+      SELECT DISTINCT candidate_id, speciality_id FROM viva_score_overrides WHERE speciality_id IS NOT NULL
+    `),
+  ]);
+
+  const specLookup = new Map<string, number>();
+  for (const s of specsList) {
+    const n = s.name.toLowerCase().trim();
+    specLookup.set(n, s.id);
+    if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol")) {
+      specLookup.set("iol", s.id);
+      specLookup.set("iol fellowship", s.id);
+      specLookup.set("cataract & iol", s.id);
+    } else if (n.includes("oculo")) {
+      specLookup.set("oculoplasty", s.id);
+      specLookup.set("orbit & oculoplasty", s.id);
+    } else if (n.includes("pediatric") || n.includes("paediatric")) {
+      specLookup.set("pediatric ophthalmology", s.id);
+      specLookup.set("paediatric ophthalmology", s.id);
+      specLookup.set("pediatric", s.id);
+    } else if (n.includes("vitreo")) {
+      specLookup.set("vitreo retina", s.id);
+      specLookup.set("vitreo-retina", s.id);
+      specLookup.set("vitreoretinal surgery", s.id);
+    } else if (n.includes("medical retina")) {
+      specLookup.set("medical retina", s.id);
+    } else if (n.includes("phaco")) {
+      specLookup.set("phaco refractive", s.id);
+    } else if (n.includes("glaucoma")) {
+      specLookup.set("glaucoma", s.id);
+    } else if (n.includes("cornea")) {
+      specLookup.set("cornea", s.id);
+      specLookup.set("cornea & anterior segment", s.id);
+    }
+  }
+
+  const parseSubSpecIds = (raw: string): number[] => {
+    let items: string[] = [];
+    const s = raw.trim();
+    if (s.startsWith("{") && s.endsWith("}")) {
+      items = s.slice(1, -1).split(",").map((x) => x.replace(/^"|"$/g, "").trim()).filter(Boolean);
+    } else {
+      try {
+        const parsed = JSON.parse(s);
+        if (Array.isArray(parsed)) items = parsed.map(String).map((x) => x.trim()).filter(Boolean);
+        else items = s.split(",").map((x) => x.trim()).filter(Boolean);
+      } catch {
+        items = s.split(",").map((x) => x.trim()).filter(Boolean);
+      }
+    }
+    const ids: number[] = [];
+    for (const label of items) {
+      const k = label.toLowerCase().trim();
+      let sid = specLookup.get(k);
+      if (!sid) {
+        if (k.includes("iol") || k.includes("cataract")) sid = specLookup.get("iol");
+        else if (k.includes("oculo") || k.includes("orbit")) sid = specLookup.get("oculoplasty");
+        else if (k.includes("pediatric") || k.includes("paediatric")) sid = specLookup.get("pediatric ophthalmology");
+        else if (k.includes("vitreo")) sid = specLookup.get("vitreo retina");
+        else if (k.includes("medical retina")) sid = specLookup.get("medical retina");
+        else if (k.includes("phaco") || k.includes("refractive")) sid = specLookup.get("phaco refractive");
+        else if (k.includes("glaucoma")) sid = specLookup.get("glaucoma");
+        else if (k.includes("cornea")) sid = specLookup.get("cornea");
+      }
+      if (sid && !ids.includes(sid)) ids.push(sid);
+    }
+    return ids;
+  };
+
+  const candByEmailMap = new Map<string, number>();
+  const latestNonMockCands = await db.select().from(candidatesTable).where(eq(candidatesTable.isMock, false));
+  for (const c of latestNonMockCands) {
+    if (c.email) candByEmailMap.set(c.email.toLowerCase().trim(), c.id);
+  }
+
+  const submittedSpecsByCand = new Map<number, number[]>();
+  for (const subRow of subsList.rows as Array<{ candidate_id: number | null; email: string | null; specialization: string }>) {
+    const cid = subRow.candidate_id ? Number(subRow.candidate_id) : (subRow.email ? candByEmailMap.get(String(subRow.email).toLowerCase().trim()) : undefined);
+    if (!cid) continue;
+    const ids = parseSubSpecIds(String(subRow.specialization));
+    if (ids.length === 0) continue;
+    if (!submittedSpecsByCand.has(cid)) submittedSpecsByCand.set(cid, []);
+    const list = submittedSpecsByCand.get(cid)!;
+    for (const sid of ids) {
+      if (!list.includes(sid)) list.push(sid);
+    }
+  }
+
+  const scoredSet = new Set<string>();
+  for (const r of scoredRows.rows as Array<{ candidate_id: number; speciality_id: number }>) {
+    scoredSet.add(`${Number(r.candidate_id)}:${Number(r.speciality_id)}`);
+  }
+
+  const prefsByCandMap = new Map<number, Array<{ id: number; specialityId: number }>>();
+  for (const pr of prefsList.rows as Array<{ id: number; candidate_id: number; speciality_id: number }>) {
+    const cid = Number(pr.candidate_id);
+    if (!prefsByCandMap.has(cid)) prefsByCandMap.set(cid, []);
+    prefsByCandMap.get(cid)!.push({ id: Number(pr.id), specialityId: Number(pr.speciality_id) });
+  }
+
+  let syncedPrefCount = 0;
+  for (const [cid, expectedSpecIds] of submittedSpecsByCand.entries()) {
+    const existingPrefs = prefsByCandMap.get(cid) ?? [];
+    const existingIds = new Set(existingPrefs.map((p) => p.specialityId));
+    // Add missing submitted specialities
+    for (let i = 0; i < expectedSpecIds.length; i++) {
+      const sid = expectedSpecIds[i];
+      if (!existingIds.has(sid)) {
+        await db.insert(candidatePreferencesTable).values({
+          candidateId: cid,
+          specialityId: sid,
+          preferenceOrder: existingPrefs.length + i + 1,
+        }).catch(() => {});
+        syncedPrefCount++;
+      }
+    }
+    // Remove stale unscored preferences not present in candidate's submitted specialities
+    for (const ep of existingPrefs) {
+      if (!expectedSpecIds.includes(ep.specialityId) && !scoredSet.has(`${cid}:${ep.specialityId}`)) {
+        await db.delete(candidatePreferencesTable).where(eq(candidatePreferencesTable.id, ep.id)).catch(() => {});
+        await db.execute(sql`
+          DELETE FROM applications
+          WHERE candidate_id = ${cid} AND speciality_id = ${ep.specialityId} AND status != 'completed'
+        `).catch(() => {});
+        syncedPrefCount++;
+      }
+    }
+  }
+  if (syncedPrefCount > 0) {
+    logger.info(`[DB-BOOTSTRAP] Synchronized ${syncedPrefCount} preference entries with submitted specialities.`);
   }
 }
 

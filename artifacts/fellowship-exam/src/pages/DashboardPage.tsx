@@ -78,6 +78,7 @@ interface DashboardSummaryData {
   overall: {
     totalApplicants: number;
     totalApplications: number;
+    absentCount?: number;
     currentDate: string;
   };
   stages: {
@@ -467,6 +468,11 @@ export default function DashboardPage() {
             <div className="text-3xl font-black text-slate-900 tracking-tight">{interviewCount} <span className="text-xs font-bold text-slate-400">/ {approvedCount}</span></div>
             <p className="text-xs text-slate-500 mt-1 font-medium">
               <span className="font-bold text-indigo-600">Full Dossier Reviews</span> by Panels
+              {summary?.overall?.absentCount ? (
+                <span className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-black text-[10px]">
+                  {summary.overall.absentCount} Absent
+                </span>
+              ) : null}
             </p>
           </div>
           <div className="space-y-1.5">

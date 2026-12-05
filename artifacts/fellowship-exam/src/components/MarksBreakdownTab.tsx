@@ -33,6 +33,7 @@ interface MarksRow {
   total: number | null;
   evaluator: string;
   status: string;
+  isAbsent?: boolean;
 }
 
 function getSpecialitySegment(name: string): "Retina" | "Anterior" {
@@ -166,7 +167,8 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
           mindMatters,
           total,
           evaluator,
-          status: c.status || "pending",
+          status: c.isAbsent ? "ABSENT" : (c.status || "pending"),
+          isAbsent: Boolean(c.isAbsent),
         });
       }
     }
@@ -410,7 +412,14 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                         </span>
                       </td>
                       <td className="py-3.5 px-4">
-                        <p className="font-bold text-slate-900 text-sm">{row.fullName}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className={`font-bold text-sm ${row.isAbsent ? "text-slate-400 line-through" : "text-slate-900"}`}>{row.fullName}</p>
+                          {row.isAbsent && (
+                            <Badge className="bg-rose-100 text-rose-800 border border-rose-300 text-[9px] font-black uppercase px-1.5 py-0">
+                              ABSENT
+                            </Badge>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-400">{row.email || row.phone}</p>
                       </td>
                       <td className="py-3.5 px-4">
@@ -445,7 +454,11 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-center">
-                        {row.total !== null ? (
+                        {row.isAbsent ? (
+                          <Badge className="bg-rose-100 text-rose-800 border border-rose-300 font-black text-[10px] uppercase px-2 py-0.5">
+                            ABSENT
+                          </Badge>
+                        ) : row.total !== null ? (
                           <Badge className="bg-slate-900 text-white font-mono font-black text-xs px-2.5 py-1">
                             {row.total.toFixed(1)}
                           </Badge>

@@ -1407,6 +1407,17 @@ export function CandidateExamDialog({
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-5 fancy-scrollbar">
+                {candidate?.isAbsent && (
+                  <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-900">
+                    <AlertCircle className="h-5 w-5 text-rose-600 shrink-0" />
+                    <div>
+                      <p className="text-xs font-black uppercase tracking-wider">Marked Absent by Super Admin</p>
+                      <p className="text-[11px] font-medium text-rose-700">
+                        {candidate.absentReason || "Candidate is absent for the exam/interview. Restore to Present before entering marks."}
+                      </p>
+                    </div>
+                  </div>
+                )}
                 {/* Written MCQ Entrance Score (Read-Only Reference for Interviewing Panel) */}
                 <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-sky-50 border border-sky-200 shadow-2xs">
                   <div className="flex items-center gap-2.5">
@@ -2050,8 +2061,8 @@ export function CandidateExamDialog({
                 </Button>
                 <Button
                   onClick={() => saveDecisionMutation.mutate()}
-                  disabled={saveDecisionMutation.isPending}
-                  className="rounded-xl min-h-[48px] flex-1 sm:flex-initial px-6 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-wider gap-2 shadow-sm"
+                  disabled={saveDecisionMutation.isPending || Boolean(candidate?.isAbsent)}
+                  className="rounded-xl min-h-[48px] flex-1 sm:flex-initial px-6 bg-orange-600 hover:bg-orange-700 text-white font-black text-xs uppercase tracking-wider gap-2 shadow-sm disabled:opacity-50"
                 >
                   {saveDecisionMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />

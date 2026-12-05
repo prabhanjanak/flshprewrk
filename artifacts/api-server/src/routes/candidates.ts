@@ -343,6 +343,9 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     unitName: unit?.name ?? null,
     unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
     status: c.status,
+    isAbsent: Boolean(c.isAbsent),
+    absentReason: c.absentReason ?? null,
+    absentMarkedAt: c.absentMarkedAt ? c.absentMarkedAt.toISOString() : null,
     mcqScore,
     psychometricScore,
     interviewScore,
@@ -592,17 +595,46 @@ router.get("/candidates", requireAuth, async (req, res) => {
       seenPrefIds.add(p.specialityId);
       return true;
     });
-    let specializations = Array.from(
-      new Set(
-        prefs
-          .map((p) => specsMap.get(p.specialityId)?.name ?? "")
-          .filter(Boolean)
-      )
+    const canonicalDisplayList = (raw: string[]): string[] => {
+      const seen = new Set<string>();
+      const resList: string[] = [];
+      for (const item of raw) {
+        const n = item.toLowerCase().trim();
+        let key = n.replace(/[^a-z0-9]/g, "");
+        let label = item.trim();
+        if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || /\biol\b/.test(n)) {
+          key = "iol"; label = "IOL";
+        } else if (n.includes("oculo")) {
+          key = "oculoplasty"; label = "Oculoplasty";
+        } else if (n.includes("pediatric") || n.includes("paediatric")) {
+          key = "pediatricophthalmology"; label = "Pediatric Ophthalmology";
+        } else if (n.includes("vitreo")) {
+          key = "vitreoretina"; label = "Vitreo Retina";
+        } else if (n.includes("medical retina")) {
+          key = "medicalretina"; label = "Medical Retina";
+        } else if (n.includes("phaco")) {
+          key = "phacorefractive"; label = "Phaco Refractive";
+        } else if (n.includes("glaucoma")) {
+          key = "glaucoma"; label = "Glaucoma";
+        } else if (n.includes("cornea")) {
+          key = "cornea"; label = "Cornea";
+        }
+        if (label && !seen.has(key)) {
+          seen.add(key);
+          resList.push(label);
+        }
+      }
+      return resList;
+    };
+    let specializations = canonicalDisplayList(
+      prefs
+        .map((p) => specsMap.get(p.specialityId)?.name ?? "")
+        .filter(Boolean)
     );
     if (specializations.length === 0) {
       const sub = submissionsByCandidate.get(c.id) || (c.email ? submissionsByEmail.get(c.email.toLowerCase().trim()) : null);
       if (sub && sub.specialization) {
-        specializations = Array.from(new Set(parseSpecializationString(sub.specialization)));
+        specializations = canonicalDisplayList(parseSpecializationString(sub.specialization));
       }
     }
     const documents = (docsByCandidate.get(c.id) || [])
@@ -661,6 +693,9 @@ router.get("/candidates", requireAuth, async (req, res) => {
       unitCmoName: unit ? resolveUnitCmoName(unit.name, unit.cmoName) : null,
       offerSent: Boolean(sub?.reviewNotes?.includes("[OFFER SENT]")),
       status: c.status,
+      isAbsent: Boolean(c.isAbsent),
+      absentReason: c.absentReason ?? null,
+      absentMarkedAt: c.absentMarkedAt ? c.absentMarkedAt.toISOString() : null,
       specializations,
       preferences: prefs.map((p) => ({
         id: p.id,
@@ -1329,6 +1364,10 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
 
     const [candBefore] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, id));
     if (!candBefore) { res.status(404).json({ error: "Candidate not found." }); return; }
+    if (candBefore.isAbsent && (mcqScore != null || psychometricScore != null || vivaScore != null)) {
+      res.status(400).json({ error: "Candidate is marked Absent. Super Admin must restore them to Present before entering marks." });
+      return;
+    }
 
     const update: Record<string, unknown> = {};
     if (mcqScore !== undefined) update["mcqScore"] = mcqScore !== null ? String(mcqScore) : null;
@@ -1538,6 +1577,9 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
 
       const [cand] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, item.candidateId));
       if (cand) {
+        if (cand.isAbsent && item.mcqScore !== null && item.mcqScore !== undefined) {
+          return res.status(400).json({ error: `${cand.fullName} (${cand.candidateCode}) is marked Absent. Restore to Present (Super Admin) before entering MCQ marks.` });
+        }
         const newScoreStr = item.mcqScore !== null && item.mcqScore !== undefined ? String(item.mcqScore) : null;
         await db.update(candidatesTable)
           .set({ mcqScore: newScoreStr, updatedAt: now })
@@ -1572,6 +1614,71 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
   }
 });
 
+// Super Admin ONLY: Mark candidate as Absent (or restore to Present)
+router.patch("/candidates/:candidateId/absent", requireAuth, requireRole("super_admin"), async (req, res) => {
+  try {
+    const candidateId = Number(req.params["candidateId"]);
+    if (!candidateId || isNaN(candidateId)) {
+      return res.status(400).json({ error: "Invalid candidate ID." });
+    }
+    const { isAbsent, reason } = req.body as { isAbsent: boolean; reason?: string };
+    const markAbsent = Boolean(isAbsent);
+    const [cand] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, candidateId));
+    if (!cand) {
+      return res.status(404).json({ error: "Candidate not found." });
+    }
+
+    const now = new Date();
+    const cleanReason = markAbsent ? (reason?.trim() || "Marked Absent by Super Admin") : null;
+    await db
+      .update(candidatesTable)
+      .set({
+        isAbsent: markAbsent,
+        absentReason: cleanReason,
+        absentMarkedBy: markAbsent ? req.user!.userId : null,
+        absentMarkedAt: markAbsent ? now : null,
+        updatedAt: now,
+      })
+      .where(eq(candidatesTable.id, candidateId));
+
+    // Reflect absence in interview panel queues without deleting entered history
+    if (markAbsent) {
+      await db.execute(sql`
+        UPDATE panel_queue SET status = 'absent' WHERE candidate_id = ${candidateId} AND status != 'done'
+      `).catch(() => {});
+    } else {
+      await db.execute(sql`
+        UPDATE panel_queue SET status = 'waiting' WHERE candidate_id = ${candidateId} AND status = 'absent'
+      `).catch(() => {});
+    }
+
+    const ipAddress = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1").split(",")[0]!.trim();
+    await db.insert(auditLogsTable).values({
+      userId: req.user!.userId,
+      userEmail: req.user!.email,
+      userName: (req.user as any)?.fullName || req.user!.email,
+      action: markAbsent ? "MARK_CANDIDATE_ABSENT" : "RESTORE_CANDIDATE_PRESENT",
+      tableName: "candidates",
+      recordId: candidateId,
+      details: markAbsent
+        ? `Marked ${cand.fullName} (${cand.candidateCode}) ABSENT${cleanReason ? `: ${cleanReason}` : ""}`
+        : `Restored ${cand.fullName} (${cand.candidateCode}) to PRESENT`,
+      ipAddress,
+    } as any).catch(() => {});
+
+    res.json({
+      success: true,
+      candidateId,
+      isAbsent: markAbsent,
+      absentReason: cleanReason,
+      absentMarkedAt: markAbsent ? now.toISOString() : null,
+    });
+  } catch (err: any) {
+    console.error("[candidates-absent] error:", err);
+    res.status(500).json({ error: "Failed to update absent status: " + err.message });
+  }
+});
+
 // Doctor / Coordinator: unified interview assessment, remarks, and selection outcome
 router.post("/candidates/:candidateId/doctor-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator", "doctor"), async (req, res) => {
   try {
@@ -1589,6 +1696,9 @@ router.post("/candidates/:candidateId/doctor-marks", requireAuth, requireRole("s
     const [cand] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, candidateId));
     if (!cand) {
       return res.status(404).json({ error: "Candidate not found." });
+    }
+    if (cand.isAbsent) {
+      return res.status(400).json({ error: "Candidate is marked Absent. Super Admin must restore them to Present before entering interview marks." });
     }
 
     const userId = req.user!.userId;

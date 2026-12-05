@@ -272,10 +272,40 @@ function getFormattedSpecialityPrefs(
   return result;
 }
 
-/** Retrieve all valid, applied-for specializations by looking at center preference locations */
+/** Retrieve all valid, canonical applied-for specializations (deduplicated per applicant so IOL/IOL Fellowship never double-counts) */
 function parseActualSpecializations(s: any): string[] {
   if (!s) return [];
-  return parseSpecializations(s.specialization);
+  const raw = parseSpecializations(s.specialization);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const n = item.toLowerCase().trim();
+    if (!n) continue;
+    let key = n.replace(/[^a-z0-9]/g, "");
+    let label = item.trim();
+    if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || n.includes("cataract and iol") || /\biol\b/.test(n)) {
+      key = "iol"; label = "IOL";
+    } else if (n.includes("oculo") || n.includes("orbit")) {
+      key = "oculoplasty"; label = "Oculoplasty";
+    } else if (n.includes("pediatric") || n.includes("paediatric")) {
+      key = "pediatricophthalmology"; label = "Pediatric Ophthalmology";
+    } else if (n.includes("vitreo")) {
+      key = "vitreoretina"; label = "Vitreo Retina";
+    } else if (n.includes("medical retina")) {
+      key = "medicalretina"; label = "Medical Retina";
+    } else if (n.includes("phaco") || n.includes("refractive")) {
+      key = "phacorefractive"; label = "Phaco Refractive";
+    } else if (n.includes("glaucoma")) {
+      key = "glaucoma"; label = "Glaucoma";
+    } else if (n.includes("cornea")) {
+      key = "cornea"; label = "Cornea";
+    }
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(label);
+    }
+  }
+  return out;
 }
 
 function cleanDoctorName(rawName: string | null | undefined): string {
@@ -3014,24 +3044,26 @@ export default function ApplicationFormsPage() {
       if (allFilteredSelected) setSelectedIds([]);
       else setSelectedIds(filteredSubs.map((s) => s.id));
     };
-    const totalApplications = submissions.reduce((acc, s) => acc + parseActualSpecializations(s).length, 0);
-    const totalApplicants = submissions.length;
-    const approvedCandidatesCount = submissions.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(s.status)).length;
-    const pendingCount = submissions.filter(s => s.status === 'pending').length;
+    const activeSubs = submissions.filter(s => s.status !== 'rejected');
+    const totalApplications = activeSubs.reduce((acc, s) => acc + parseActualSpecializations(s).length, 0);
+    const totalApplicants = activeSubs.length;
+    const approvedCandidatesCount = activeSubs.filter(s => ['approved', 'verified', 'scheduled', 'interviewed', 'completed', 'allocated'].includes(s.status)).length;
+    const pendingCount = activeSubs.filter(s => s.status === 'pending').length;
 
     const today = new Date().toLocaleDateString("en-IN");
-    const todayApplications = submissions.filter((s) => new Date(s.submittedAt).toLocaleDateString("en-IN") === today).length;
+    const todayApplications = activeSubs.filter((s) => new Date(s.submittedAt).toLocaleDateString("en-IN") === today).length;
 
-    // Retina vs Anterior Segment calculations
+    // 8 Official Speciality Counters (matching Dashboard, MCQ Marks, and Merit Rankings)
     let vrsCount = 0;
     let mrCount = 0;
     let corneaCount = 0;
-    let cataractCount = 0;
+    let iolCount = 0;
+    let phacoCount = 0;
     let glaucomaCount = 0;
     let pediatricCount = 0;
     let orbitCount = 0;
 
-    submissions.forEach(s => {
+    activeSubs.forEach(s => {
       const specs = parseActualSpecializations(s);
       specs.forEach(spec => {
         const lower = spec.toLowerCase();
@@ -3041,32 +3073,35 @@ export default function ApplicationFormsPage() {
           mrCount++;
         } else if (lower.includes("cornea")) {
           corneaCount++;
-        } else if (lower.includes("cataract") || lower.includes("refractive") || lower.includes("phaco") || lower.includes("iol")) {
-          cataractCount++;
+        } else if (lower.includes("phaco") || lower.includes("refractive")) {
+          phacoCount++;
+        } else if (lower.includes("iol") || lower.includes("cataract")) {
+          iolCount++;
         } else if (lower.includes("glaucoma")) {
           glaucomaCount++;
-        } else if (lower.includes("pediatric")) {
+        } else if (lower.includes("pediatric") || lower.includes("paediatric")) {
           pediatricCount++;
         } else if (lower.includes("orbit") || lower.includes("oculoplast") || lower.includes("oculoplasty")) {
           orbitCount++;
         } else {
-          cataractCount++;
+          iolCount++;
         }
       });
     });
 
     const retinaTotal = vrsCount + mrCount;
-    const anteriorTotal = corneaCount + cataractCount + glaucomaCount + pediatricCount + orbitCount;
+    const anteriorTotal = corneaCount + iolCount + phacoCount + glaucomaCount + pediatricCount + orbitCount;
 
-    // Chart Data for Subspecialties
+    // Chart Data for all 8 Subspecialties
     const subspecialtiesChartData = [
-      { name: "Vitreo Retina", count: vrsCount, fill: "#8b5cf6" },
-      { name: "Medical Retina", count: mrCount, fill: "#a78bfa" },
       { name: "Cornea", count: corneaCount, fill: "#10b981" },
-      { name: "Cataract/Phaco", count: cataractCount, fill: "#14b8a6" },
       { name: "Glaucoma", count: glaucomaCount, fill: "#0ea5e9" },
+      { name: "IOL", count: iolCount, fill: "#06b6d4" },
+      { name: "Medical Retina", count: mrCount, fill: "#a78bfa" },
+      { name: "Oculoplasty", count: orbitCount, fill: "#ec4899" },
       { name: "Pediatric", count: pediatricCount, fill: "#f59e0b" },
-      { name: "Orbit/Oculoplasty", count: orbitCount, fill: "#ec4899" },
+      { name: "Phaco Refractive", count: phacoCount, fill: "#14b8a6" },
+      { name: "Vitreo Retina", count: vrsCount, fill: "#8b5cf6" },
     ];
 
     // Status breakdown data for Donut Chart
@@ -3338,23 +3373,27 @@ export default function ApplicationFormsPage() {
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
-                <span className="text-slate-300 text-[11px] font-bold">Cornea & External Disease</span>
+                <span className="text-slate-300 text-[11px] font-bold">Cornea</span>
                 <Badge className="bg-emerald-500/20 text-emerald-300 font-bold px-2 rounded-lg">{corneaCount}</Badge>
-              </div>
-              <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
-                <span className="text-slate-300 text-[11px] font-bold">Cataract & Refractive</span>
-                <Badge className="bg-teal-500/20 text-teal-300 font-bold px-2 rounded-lg">{cataractCount}</Badge>
               </div>
               <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
                 <span className="text-slate-300 text-[11px] font-bold">Glaucoma</span>
                 <Badge className="bg-sky-500/20 text-sky-400 font-bold px-2 rounded-lg">{glaucomaCount}</Badge>
               </div>
               <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
+                <span className="text-slate-300 text-[11px] font-bold">IOL</span>
+                <Badge className="bg-cyan-500/20 text-cyan-300 font-bold px-2 rounded-lg">{iolCount}</Badge>
+              </div>
+              <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
+                <span className="text-slate-300 text-[11px] font-bold">Phaco Refractive</span>
+                <Badge className="bg-teal-500/20 text-teal-300 font-bold px-2 rounded-lg">{phacoCount}</Badge>
+              </div>
+              <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
                 <span className="text-slate-300 text-[11px] font-bold">Pediatric Ophthalmology</span>
                 <Badge className="bg-amber-500/20 text-amber-400 font-bold px-2 rounded-lg">{pediatricCount}</Badge>
               </div>
-              <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40 sm:col-span-2">
-                <span className="text-slate-300 text-[11px] font-bold">Orbit & Oculoplastics</span>
+              <div className="flex justify-between items-center bg-slate-900/60 p-3.5 rounded-xl border border-slate-800/40">
+                <span className="text-slate-300 text-[11px] font-bold">Oculoplasty</span>
                 <Badge className="bg-rose-500/20 text-rose-400 font-bold px-2 rounded-lg">{orbitCount}</Badge>
               </div>
             </div>
