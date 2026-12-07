@@ -44,6 +44,7 @@ import * as archiverPkg from "archiver";
 import { generateSubmissionPdfBuffer } from "./application-forms";
 import { generateApplicationPdfBuffer, appendApplicationToPdfDoc, stampLetterPageFooters } from "../lib/application-pdf";
 import { getSpecialityRubric, getMcqMaxForSpec, getVivaMaxForSpec } from "../lib/rubrics";
+import { detectDuplicateCandidates, safeMergeCandidates } from "../lib/candidate-merge";
 
 function createZipArchive(options: any) {
   const pkg = archiverPkg as any;
@@ -1847,6 +1848,22 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
   }
 });
 
+// Detect Potential Duplicate Candidates (Email / Phone / Normalized Name + Orphan check)
+router.get(
+  "/candidates/duplicates",
+  requireAuth,
+  requireRole("super_admin", "program_admin", "central_exam_coordinator"),
+  async (_req, res) => {
+    try {
+      const result = await detectDuplicateCandidates();
+      res.json(result);
+    } catch (err: any) {
+      console.error("[candidates-duplicates] error:", err);
+      res.status(500).json({ error: "Failed to detect duplicate candidates: " + err.message });
+    }
+  }
+);
+
 // Super Admin ONLY: Mark candidate as Absent (or restore to Present)
 router.patch("/candidates/:candidateId/absent", requireAuth, requireRole("super_admin"), async (req, res) => {
   try {
@@ -3345,14 +3362,14 @@ router.post("/candidates/:id/batches", requireAuth, requireRole("super_admin", "
   }
 });
 
-// ── Merge 2 Candidates / Applications ─────────────────────────────────────────
+// ── Merge 2 Candidates / Applications (Transactional & Lossless) ─────────────────
 router.post(
   "/candidates/merge",
   requireAuth,
   requireRole("super_admin", "program_admin", "central_exam_coordinator"),
   async (req, res) => {
     try {
-      const { primaryId, secondaryId, deleteSecondary } = req.body;
+      const { primaryId, secondaryId } = req.body;
       const primIdNum = Number(primaryId);
       const secIdNum = Number(secondaryId);
 
@@ -3360,71 +3377,29 @@ router.post(
         return res.status(400).json({ error: "Please select two distinct candidates to merge." });
       }
 
-      const [prim] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, primIdNum));
-      const [sec] = await db.select().from(candidatesTable).where(eq(candidatesTable.id, secIdNum));
+      const ipAddress = (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.socket?.remoteAddress || "unknown";
+      const result = await safeMergeCandidates({
+        primaryId: primIdNum,
+        secondaryId: secIdNum,
+        actor: {
+          userId: req.user?.userId ?? null,
+          email: req.user?.email ?? null,
+          fullName: (req.user as any)?.fullName ?? req.user?.email ?? null,
+          ipAddress,
+        },
+      });
 
-      if (!prim || !sec) {
-        return res.status(404).json({ error: "One or both candidates could not be found." });
-      }
-
-      // 1. Re-point Applications
-      await db.update(applicationsTable).set({ candidateId: prim.id }).where(eq(applicationsTable.candidateId, sec.id));
-
-      // 2. Re-point Preferences (without duplicate conflicts)
-      const existingPrefs = await db.select().from(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, prim.id));
-      const secPrefs = await db.select().from(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, sec.id));
-      let nextOrder = existingPrefs.length > 0 ? Math.max(...existingPrefs.map((p) => p.preferenceOrder)) + 1 : 1;
-
-      for (const sp of secPrefs) {
-        const alreadyHas = existingPrefs.some((ep) => ep.specialityId === sp.specialityId);
-        if (!alreadyHas) {
-          await db.insert(candidatePreferencesTable).values({
-            candidateId: prim.id,
-            specialityId: sp.specialityId,
-            preferenceOrder: nextOrder++,
-          }).onConflictDoNothing().catch(() => {});
-        }
-      }
-      await db.delete(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, sec.id)).catch(() => {});
-
-      // 3. Re-point Interview Scores, Documents, Exams & Doctor Assignments
-      await db.update(interviewScoresTable).set({ candidateId: prim.id }).where(eq(interviewScoresTable.candidateId, sec.id)).catch(() => {});
-      await db.update(documentsTable).set({ candidateId: prim.id }).where(eq(documentsTable.candidateId, sec.id)).catch(() => {});
-      await db.update(examAttemptsTable).set({ candidateId: prim.id }).where(eq(examAttemptsTable.candidateId, sec.id)).catch(() => {});
-      await db.update(doctorAssignmentsTable).set({ candidateId: prim.id }).where(eq(doctorAssignmentsTable.candidateId, sec.id)).catch(() => {});
-      await db.update(candidateExamAssignmentsTable).set({ candidateId: prim.id }).where(eq(candidateExamAssignmentsTable.candidateId, sec.id)).catch(() => {});
-      await db.update(batchCandidatesTable).set({ candidateId: prim.id }).where(eq(batchCandidatesTable.candidateId, sec.id)).catch(() => {});
-      await db.update(applicationSubmissionsTable).set({ candidateId: prim.id }).where(eq(applicationSubmissionsTable.candidateId, sec.id)).catch(() => {});
-
-      // 4. Merge demographic / score attributes
-      const highestMcq = Math.max(parseFloat(prim.mcqScore || "0"), parseFloat(sec.mcqScore || "0"));
-      const highestPsycho = Math.max(parseFloat(prim.psychometricScore || "0"), parseFloat(sec.psychometricScore || "0"));
-
-      await db.update(candidatesTable).set({
-        phone: prim.phone || sec.phone,
-        dateOfBirth: prim.dateOfBirth || sec.dateOfBirth,
-        gender: prim.gender || sec.gender,
-        qualification: prim.qualification || sec.qualification,
-        collegeName: prim.collegeName || sec.collegeName,
-        address: prim.address || sec.address,
-        unitId: prim.unitId || sec.unitId,
-        mcqScore: highestMcq > 0 ? String(highestMcq) : prim.mcqScore || sec.mcqScore,
-        psychometricScore: highestPsycho > 0 ? String(highestPsycho) : prim.psychometricScore || sec.psychometricScore,
-      }).where(eq(candidatesTable.id, prim.id));
-
-      // 5. Permanently delete secondary candidate so old profile is removed
-      await db.delete(candidatesTable).where(eq(candidatesTable.id, sec.id));
-
-      const mergedCand = await fullCandidate(prim);
+      const mergedCand = await fullCandidate(result.primary);
 
       return res.json({
         success: true,
-        message: `Successfully merged Candidate ${sec.candidateCode} (${sec.fullName}) into ${prim.candidateCode} (${prim.fullName})`,
+        message: `Successfully merged Candidate ${result.mergedSecondary.candidateCode} (${result.mergedSecondary.fullName}) into ${result.primary.candidateCode} (${result.primary.fullName})`,
         primaryCandidate: mergedCand,
       });
     } catch (err: any) {
       console.error("[merge-candidates] error:", err);
-      return res.status(500).json({ error: "Failed to merge candidates", details: err.message });
+      const status = err.message?.includes("could not be found") ? 404 : err.message?.includes("distinct") ? 400 : 500;
+      return res.status(status).json({ error: err.message || "Failed to merge candidates", details: err.message });
     }
   }
 );

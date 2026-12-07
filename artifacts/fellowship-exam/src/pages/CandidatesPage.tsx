@@ -23,6 +23,7 @@ import { motion } from "framer-motion";
 import { useToast } from "../hooks/use-toast";
 import { getCleanObjectPath } from "../lib/utils";
 import { CandidateExamDialog } from "../components/CandidateExamDialog";
+import { DuplicateMergeDialog, type DuplicateDetectionResponse } from "../components/DuplicateMergeDialog";
 
 interface CandidateDocument {
   id: number; docType: string; fileName: string; fileUrl: string | null;
@@ -542,33 +543,6 @@ export default function CandidatesPage() {
     },
   });
 
-  const mergeMutation = useMutation({
-    mutationFn: async () => {
-      if (!primaryMergeId || !secondaryMergeId) {
-        throw new Error("Please select two distinct candidates to merge.");
-      }
-      return api.post("/candidates/merge", {
-        primaryId: primaryMergeId,
-        secondaryId: secondaryMergeId,
-        deleteSecondary: true,
-      });
-    },
-    onSuccess: (res: any) => {
-      toast({
-        title: "Candidates Merged",
-        description: res.message || "Candidate profiles, applications, and documents successfully unified.",
-      });
-      refreshAllCandidateData();
-      setMergeOpen(false);
-      setSelected(new Set());
-      setPrimaryMergeId(null);
-      setSecondaryMergeId(null);
-    },
-    onError: (e: any) => {
-      toast({ title: "Merge Failed", description: e.response?.data?.error || e.message, variant: "destructive" });
-    },
-  });
-
   const handleDownloadCallLetter = async (c: Candidate) => {
     try {
       const token = localStorage.getItem("fellowship_token") || "";
@@ -826,7 +800,15 @@ export default function CandidatesPage() {
    const isCEC = user?.role === "central_exam_coordinator";
    const isEC = user?.role === "exam_coordinator";
    const canManage = isSuperAdmin || user?.role === "program_admin" || isCEC || isEC;
+   const canMergeDuplicates = isSuperAdmin || user?.role === "program_admin" || isCEC;
    const canEnterScores = canManage;
+
+   const { data: dupData } = useQuery<DuplicateDetectionResponse>({
+     queryKey: ["candidate-duplicates"],
+     queryFn: () => api.get<DuplicateDetectionResponse>("/candidates/duplicates"),
+     enabled: canMergeDuplicates,
+     staleTime: 30_000,
+   });
 
    const toggleAbsentMutation = useMutation({
      mutationFn: ({ candidateId, isAbsent }: { candidateId: number; isAbsent: boolean }) =>
@@ -928,9 +910,6 @@ export default function CandidatesPage() {
       setSelectedBatchId("");
     }).catch((e: Error) => toast({ title: "Batch assignment failed", description: e.message, variant: "destructive" }));
   };
-
-  const primaryCandidate = candidates.find(c => c.id === primaryMergeId) || null;
-  const secondaryCandidate = candidates.find(c => c.id === secondaryMergeId) || null;
 
   const handleSaveEditCandidate = () => {
     if (!editCandidate) return;
@@ -1040,14 +1019,23 @@ export default function CandidatesPage() {
                       setSecondaryMergeId(selArr[1]);
                     } else if (selArr.length === 1) {
                       setPrimaryMergeId(selArr[0]);
+                    } else {
+                      setPrimaryMergeId(null);
+                      setSecondaryMergeId(null);
                     }
                     setMergeOpen(true);
                   }}
                   variant="outline"
                   className="bg-white/10 hover:bg-white/20 text-white transition-all shadow-sm gap-2 border-white/20 rounded-xl h-10 px-4 font-bold text-xs cursor-pointer"
-                  title="Merge duplicate candidate profiles"
+                  title="Detect & safely merge duplicate candidate profiles"
                 >
-                  <GitMerge className="h-3.5 w-3.5 text-orange-400" /> Merge Candidates
+                  <GitMerge className="h-3.5 w-3.5 text-orange-400" />
+                  Merge Candidates
+                  {(dupData?.groups?.length ?? 0) > 0 && (
+                    <span className="ml-1 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px] leading-none">
+                      {dupData!.groups.length}
+                    </span>
+                  )}
                 </Button>
                 <Button 
                   onClick={() => setAddOpen(true)} 
@@ -2169,134 +2157,21 @@ export default function CandidatesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* ─── Merge Duplicate Candidates Dialog ─── */}
-      <Dialog open={mergeOpen} onOpenChange={setMergeOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl p-6">
-          <DialogHeader>
-            <DialogTitle className="text-xl font-black text-slate-900 flex items-center gap-2.5">
-              <GitMerge className="h-5 w-5 text-orange-600" />
-              Merge Duplicate Candidates
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <p className="text-xs text-slate-500 leading-relaxed">
-              Select the <strong>Primary Candidate</strong> (profile to keep) and the <strong>Secondary Candidate</strong> (duplicate to merge into primary). All submitted applications, documents, interview scores, and preferences will be unified, and the secondary candidate will be removed.
-            </p>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-              {/* Primary Selection */}
-              <div className="space-y-1.5 p-4 rounded-2xl border-2 border-emerald-500/30 bg-emerald-50/20">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-black uppercase tracking-wider text-emerald-800">
-                    Primary (Keep this record)
-                  </Label>
-                  <Badge className="bg-emerald-100 text-emerald-800 border-none text-[10px]">Target</Badge>
-                </div>
-                <Select 
-                  value={primaryMergeId ? String(primaryMergeId) : ""} 
-                  onValueChange={(v) => setPrimaryMergeId(Number(v))}
-                >
-                  <SelectTrigger className="h-10 rounded-xl text-xs font-bold bg-white">
-                    <SelectValue placeholder="— Select Primary Candidate —" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60 rounded-xl">
-                    {candidates
-                      .filter(c => c.id !== secondaryMergeId)
-                      .map(c => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.fullName} ({c.candidateCode}) — {c.email}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                {primaryCandidate && (
-                  <div className="mt-2.5 space-y-1 text-xs text-slate-600 border-t border-emerald-200/60 pt-2 font-medium">
-                    <p><strong>Code:</strong> {primaryCandidate.candidateCode}</p>
-                    <p><strong>Email:</strong> {primaryCandidate.email}</p>
-                    <p><strong>Phone:</strong> {primaryCandidate.phone || "—"}</p>
-                    <p><strong>Status:</strong> <span className="uppercase font-bold text-emerald-700">{primaryCandidate.status}</span></p>
-                  </div>
-                )}
-              </div>
-
-              {/* Secondary Selection */}
-              <div className="space-y-1.5 p-4 rounded-2xl border-2 border-rose-500/30 bg-rose-50/20">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-black uppercase tracking-wider text-rose-800">
-                    Secondary (Merge & Remove)
-                  </Label>
-                  <Badge className="bg-rose-100 text-rose-800 border-none text-[10px]">Duplicate</Badge>
-                </div>
-                <Select 
-                  value={secondaryMergeId ? String(secondaryMergeId) : ""} 
-                  onValueChange={(v) => setSecondaryMergeId(Number(v))}
-                >
-                  <SelectTrigger className="h-10 rounded-xl text-xs font-bold bg-white">
-                    <SelectValue placeholder="— Select Secondary Candidate —" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60 rounded-xl">
-                    {candidates
-                      .filter(c => c.id !== primaryMergeId)
-                      .map(c => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.fullName} ({c.candidateCode}) — {c.email}
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                {secondaryCandidate && (
-                  <div className="mt-2.5 space-y-1 text-xs text-slate-600 border-t border-rose-200/60 pt-2 font-medium">
-                    <p><strong>Code:</strong> {secondaryCandidate.candidateCode}</p>
-                    <p><strong>Email:</strong> {secondaryCandidate.email}</p>
-                    <p><strong>Phone:</strong> {secondaryCandidate.phone || "—"}</p>
-                    <p><strong>Status:</strong> <span className="uppercase font-bold text-rose-700">{secondaryCandidate.status}</span></p>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {primaryMergeId && secondaryMergeId && (
-              <div className="flex justify-center">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const tmp = primaryMergeId;
-                    setPrimaryMergeId(secondaryMergeId);
-                    setSecondaryMergeId(tmp);
-                  }}
-                  className="text-xs font-bold gap-1.5 rounded-xl border-slate-300"
-                >
-                  <ArrowRightLeft className="h-3.5 w-3.5 text-slate-500" /> Swap Primary & Secondary
-                </Button>
-              </div>
-            )}
-
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-start gap-2">
-              <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
-              <span>
-                Applications, LORs, documents, and interview marks from the secondary record will be reassigned to the primary candidate. The duplicate record will be deleted.
-              </span>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 pt-2">
-            <Button variant="outline" onClick={() => setMergeOpen(false)} className="rounded-xl h-10 px-5 text-xs font-bold">
-              Cancel
-            </Button>
-            <Button
-              onClick={() => mergeMutation.mutate()}
-              disabled={mergeMutation.isPending || !primaryMergeId || !secondaryMergeId || primaryMergeId === secondaryMergeId}
-              className="bg-orange-600 hover:bg-orange-700 text-white rounded-xl h-10 px-6 font-bold text-xs gap-2 cursor-pointer"
-            >
-              {mergeMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitMerge className="h-4 w-4" />}
-              Confirm & Merge Candidates
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* ─── Safe Merge Duplicate Candidates Dialog ─── */}
+      <DuplicateMergeDialog
+        open={mergeOpen}
+        onOpenChange={(v) => {
+          setMergeOpen(v);
+          if (!v) {
+            setSelected(new Set());
+            setPrimaryMergeId(null);
+            setSecondaryMergeId(null);
+          }
+        }}
+        candidates={candidates}
+        initialPrimaryId={primaryMergeId}
+        initialSecondaryId={secondaryMergeId}
+      />
     </div>
   );
 }

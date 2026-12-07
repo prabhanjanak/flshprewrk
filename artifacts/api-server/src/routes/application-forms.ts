@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { DEFAULT_SECTIONS } from "../lib/default-sections";
+import { safeMergeCandidates } from "../lib/candidate-merge";
 import { eq, ne, desc, inArray, and, or, sql, ilike, isNull } from "drizzle-orm";
 import { 
   db, applicationFormsTable, applicationSubmissionsTable, programsTable, 
@@ -1527,66 +1528,41 @@ router.post(
         : (await db.select().from(candidatesTable).where(eq(candidatesTable.email, sec.email.toLowerCase().trim())))[0];
 
       if (primCandidate && secCandidate && primCandidate.id !== secCandidate.id) {
-        // Re-point documents
-        await db.update(documentsTable).set({ candidateId: primCandidate.id }).where(eq(documentsTable.candidateId, secCandidate.id)).catch(() => {});
-        
-        // Re-point interview scores
-        await db.update(interviewScoresTable).set({ candidateId: primCandidate.id }).where(eq(interviewScoresTable.candidateId, secCandidate.id)).catch(() => {});
-        
-        // Re-point exam attempts & assignments
-        await db.update(examAttemptsTable).set({ candidateId: primCandidate.id }).where(eq(examAttemptsTable.candidateId, secCandidate.id)).catch(() => {});
-        await db.update(candidateExamAssignmentsTable).set({ candidateId: primCandidate.id }).where(eq(candidateExamAssignmentsTable.candidateId, secCandidate.id)).catch(() => {});
-        await db.update(batchCandidatesTable).set({ candidateId: primCandidate.id }).where(eq(batchCandidatesTable.candidateId, secCandidate.id)).catch(() => {});
-        await db.update(doctorAssignmentsTable).set({ candidateId: primCandidate.id }).where(eq(doctorAssignmentsTable.candidateId, secCandidate.id)).catch(() => {});
+        await safeMergeCandidates({
+          primaryId: primCandidate.id,
+          secondaryId: secCandidate.id,
+          actor: {
+            userId: (req as any).user?.userId ?? null,
+            email: (req as any).user?.email ?? null,
+            fullName: (req as any).user?.fullName ?? (req as any).user?.email ?? null,
+          },
+          extraUpdates: {
+            qualification: primCandidate.qualification || secCandidate.qualification || updatedPrim.degree,
+            collegeName: primCandidate.collegeName || secCandidate.collegeName || updatedPrim.medicalCollege,
+            address: primCandidate.address || secCandidate.address || updatedPrim.permanentAddress,
+            phone: primCandidate.phone || secCandidate.phone || updatedPrim.phone,
+            status: "approved",
+          },
+        });
 
-        // Transfer / de-duplicate candidate applications
-        const secApps = await db.select().from(applicationsTable).where(eq(applicationsTable.candidateId, secCandidate.id));
-        for (const sapp of secApps) {
-          const existingPrimApp = await db.select().from(applicationsTable).where(
-            and(
-              eq(applicationsTable.candidateId, primCandidate.id),
-              eq(applicationsTable.specialityId, sapp.specialityId)
-            )
-          );
-          if (existingPrimApp.length > 0) {
-            await db.delete(applicationsTable).where(eq(applicationsTable.id, sapp.id)).catch(() => {});
-          } else {
-            await db.update(applicationsTable).set({ candidateId: primCandidate.id }).where(eq(applicationsTable.id, sapp.id)).catch(() => {});
-          }
-        }
-
-        // Delete old preferences from secondary candidate
-        await db.delete(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, secCandidate.id)).catch(() => {});
-
-        // Sync combined preferences to primary candidate
+        // Ensure combined submission specialities are also synced without clobbering existing preferences
         const specs = await db.select().from(specialitiesTable);
-        let order = 1;
+        const existingPrefs = await db.select().from(candidatePreferencesTable).where(eq(candidatePreferencesTable.candidateId, primCandidate.id));
+        const existingSpecIds = new Set(existingPrefs.map((p) => p.specialityId));
+        let order = existingPrefs.length > 0 ? Math.max(...existingPrefs.map((p) => p.preferenceOrder)) + 1 : 1;
         for (const specName of combinedSpecs) {
           const spec = specs.find((s) => s.name.toLowerCase() === specName.toLowerCase());
-          if (spec) {
+          if (spec && !existingSpecIds.has(spec.id)) {
             await db.insert(candidatePreferencesTable).values({
               candidateId: primCandidate.id,
               specialityId: spec.id,
               preferenceOrder: order++,
             }).onConflictDoNothing().catch(() => {});
+            existingSpecIds.add(spec.id);
           }
         }
 
-        // Update primary candidate with combined demographic data
-        await db.update(candidatesTable).set({
-          qualification: primCandidate.qualification || secCandidate.qualification || updatedPrim.degree,
-          collegeName: primCandidate.collegeName || secCandidate.collegeName || updatedPrim.medicalCollege,
-          address: primCandidate.address || secCandidate.address || updatedPrim.permanentAddress,
-          phone: primCandidate.phone || secCandidate.phone || updatedPrim.phone,
-          status: "approved",
-        }).where(eq(candidatesTable.id, primCandidate.id)).catch(() => {});
-
-        // Re-point any other submissions pointing to secCandidate
-        await db.update(applicationSubmissionsTable).set({ candidateId: primCandidate.id }).where(eq(applicationSubmissionsTable.candidateId, secCandidate.id)).catch(() => {});
         await db.update(applicationSubmissionsTable).set({ candidateId: primCandidate.id }).where(eq(applicationSubmissionsTable.id, prim.id)).catch(() => {});
-
-        // Permanently delete the duplicate secondary candidate
-        await db.delete(candidatesTable).where(eq(candidatesTable.id, secCandidate.id)).catch(() => {});
       } else if (primCandidate) {
         // Sync preferences to existing primary candidate
         const specs = await db.select().from(specialitiesTable);

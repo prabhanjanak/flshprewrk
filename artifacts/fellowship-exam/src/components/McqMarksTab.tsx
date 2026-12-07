@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "./ui/card";
@@ -10,10 +10,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import {
   Sparkles, Search, Check, Save, RotateCcw, Download,
   AlertCircle, CheckCircle2, Filter, Users, FileSpreadsheet,
-  ArrowUpDown, Hash, HelpCircle, Loader2, UserX, UserCheck
+  ArrowUpDown, Hash, HelpCircle, Loader2, UserX, UserCheck, GitMerge
 } from "lucide-react";
 
 import { getSpecialityRubric } from "../lib/rubrics";
+import { DuplicateMergeDialog, type DuplicateDetectionResponse } from "./DuplicateMergeDialog";
 
 interface Candidate {
   id: number;
@@ -71,6 +72,15 @@ interface McqMarksTabProps {
 export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTabProps) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "super_admin";
+  const canMergeDuplicates = ["super_admin", "program_admin", "central_exam_coordinator"].includes(user?.role || "");
+  const [mergeOpen, setMergeOpen] = useState(false);
+
+  const { data: dupData } = useQuery<DuplicateDetectionResponse>({
+    queryKey: ["candidate-duplicates"],
+    queryFn: () => api.get<DuplicateDetectionResponse>("/candidates/duplicates"),
+    enabled: canMergeDuplicates,
+    staleTime: 30_000,
+  });
   // Keyed as `${candidateId}:${specialityId ?? "default"}`
   const [marks, setMarks] = useState<Record<string, string>>({});
   const [splitMarks, setSplitMarks] = useState<Record<string, { common: string; specPart: string }>>({});
@@ -766,6 +776,36 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
         </CardContent>
       </Card>
 
+      {canMergeDuplicates && (dupData?.groups?.length ?? 0) > 0 && (
+        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-900">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+            <div>
+              <span className="font-bold">
+                {dupData!.groups.length} duplicate / extra roll number group{dupData!.groups.length === 1 ? "" : "s"} detected
+              </span>{" "}
+              <span className="text-amber-800">
+                (e.g.{" "}
+                {dupData!.groups
+                  .slice(0, 2)
+                  .map((g) => `${g.members[0]?.fullName} [${g.members.map((m) => m.candidateCode).join(", ")}]`)
+                  .join("; ")}
+                ). Safe Merge combines all entered MCQ/Viva marks before removing extra roll numbers.
+              </span>
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setMergeOpen(true)}
+            className="h-8 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs gap-1.5 shrink-0 cursor-pointer"
+          >
+            <GitMerge className="w-3.5 h-3.5" />
+            Review &amp; Safe Merge ({dupData!.groups.length})
+          </Button>
+        </div>
+      )}
+
       {/* ── CANDIDATE MARKS ENTRY TABLE ────────────────────────────── */}
       <Card className="border-slate-200 bg-white shadow-xs rounded-2xl overflow-hidden">
         <CardHeader className="p-4 md:px-6 border-b border-slate-100 flex flex-row items-center justify-between">
@@ -1155,6 +1195,23 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
           )}
         </CardContent>
       </Card>
+
+      {canMergeDuplicates && (
+        <DuplicateMergeDialog
+          open={mergeOpen}
+          onOpenChange={setMergeOpen}
+          candidates={candidates.map((c) => ({
+            id: c.id,
+            candidateCode: c.candidateCode,
+            fullName: c.fullName,
+            email: c.email || "",
+            specializations: c.specializations || [],
+            mcqScore: c.mcqScore != null ? Number(c.mcqScore) : null,
+            psychometricScore: c.psychometricScore != null ? Number(c.psychometricScore) : null,
+            isAbsent: c.isAbsent,
+          }))}
+        />
+      )}
     </div>
   );
 }
