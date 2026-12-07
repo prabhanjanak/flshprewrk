@@ -29,6 +29,7 @@ export type CandidateScore = {
   specialityRanks: Record<number, number>; // specialityId -> rank
   specialityScores: Record<number, number>; // specialityId -> total score (/110)
   specialityMcqScores: Record<number, number>; // specialityId -> MCQ score (/25 or /40)
+  specialityMcqParts: Record<number, { commonScore: number | null; specialityPartScore: number | null }>;
   specialityInterviewScores: Record<number, number>; // specialityId -> average interview score (/60 or /75)
   specialityRubrics: Record<number, SpecialityRubric>;
   specialityVivaStatus: Record<number, "complete" | "pending" | "override">; // specialityId -> status
@@ -78,9 +79,13 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
   const overrides = await readDb.select().from(vivaScoreOverridesTable).where(inArray(vivaScoreOverridesTable.candidateId, activeCandIds));
   const batchMarks = await readDb.select().from(batchCandidatesTable).where(inArray(batchCandidatesTable.candidateId, activeCandIds));
   const specMcqRows = await readDb.select().from(candidateMcqScoresTable).where(inArray(candidateMcqScoresTable.candidateId, activeCandIds));
-  const mcqByCandAndSpec = new Map<string, number>();
+  const mcqByCandAndSpec = new Map<string, { score: number; commonScore: number | null; specialityPartScore: number | null }>();
   for (const r of specMcqRows) {
-    mcqByCandAndSpec.set(`${r.candidateId}:${r.specialityId}`, Number(r.score));
+    mcqByCandAndSpec.set(`${r.candidateId}:${r.specialityId}`, {
+      score: Number(r.score),
+      commonScore: r.commonScore != null ? Number(r.commonScore) : null,
+      specialityPartScore: r.specialityPartScore != null ? Number(r.specialityPartScore) : null,
+    });
   }
   
   const emails = candidates.map(c => c.email.toLowerCase().trim()).filter(Boolean);
@@ -244,6 +249,7 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
 
     const specialityScores: Record<number, number> = {};
     const specialityMcqScores: Record<number, number> = {};
+    const specialityMcqParts: Record<number, { commonScore: number | null; specialityPartScore: number | null }> = {};
     const specialityInterviewScores: Record<number, number> = {};
     const specialityRubrics: Record<number, SpecialityRubric> = {};
     const specialityVivaStatus: Record<number, "complete" | "pending" | "override"> = {};
@@ -260,9 +266,13 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
       specialityRubrics[p.specialityId] = rubric;
       const perSpecMcq = mcqByCandAndSpec.get(`${c.id}:${p.specialityId}`);
       const effectiveSpecMcq = perSpecMcq !== undefined
-        ? perSpecMcq
+        ? perSpecMcq.score
         : Math.min(mcqScore, rubric.mcqMax);
       specialityMcqScores[p.specialityId] = effectiveSpecMcq;
+      specialityMcqParts[p.specialityId] = {
+        commonScore: perSpecMcq?.commonScore ?? null,
+        specialityPartScore: perSpecMcq?.specialityPartScore ?? null,
+      };
       if (p.preferenceOrder === 1 || primaryMcqScore === 0) {
         primaryMcqScore = effectiveSpecMcq;
       }
@@ -366,6 +376,7 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
       specialityRanks: {},
       specialityScores,
       specialityMcqScores,
+      specialityMcqParts,
       specialityInterviewScores,
       specialityRubrics,
       specialityVivaStatus,

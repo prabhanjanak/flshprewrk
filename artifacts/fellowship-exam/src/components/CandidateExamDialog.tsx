@@ -36,6 +36,9 @@ interface AppliedSpeciality {
   remarks?: string | null;
   submittedAt?: string | null;
   mcqScore?: number | null;
+  mcqCommonScore?: number | null;
+  mcqSpecPartScore?: number | null;
+  hasSplitMcq?: boolean;
   mcqMax?: number;
   vivaMax?: number;
 }
@@ -1451,7 +1454,9 @@ export function CandidateExamDialog({
                             Written MCQ Entrance Score{activeCardSpec ? ` (${activeCardSpec.specialityName})` : ""}
                           </p>
                           <p className="text-[11px] font-medium text-sky-700">
-                            {cardRubric.mcqNote} (out of {cardRubric.mcqMax})
+                            {cardRubric.hasSplitMcq && (activeCardSpec?.mcqCommonScore != null || activeCardSpec?.mcqSpecPartScore != null)
+                              ? `Common: ${activeCardSpec?.mcqCommonScore ?? 0}/25 + Speciality: ${activeCardSpec?.mcqSpecPartScore ?? 0}/15`
+                              : `${cardRubric.mcqNote} (out of ${cardRubric.mcqMax})`}
                           </p>
                         </div>
                       </div>

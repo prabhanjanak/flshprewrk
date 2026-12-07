@@ -29,6 +29,9 @@ interface MarksRow {
   segment: "Retina" | "Anterior";
   allSpecialitiesCount: number;
   mcq: number | null;
+  mcqCommon: number | null;
+  mcqSpecPart: number | null;
+  hasSplitMcq: boolean;
   mcqMax: number;
   viva: number | null;
   vivaMax: number;
@@ -131,8 +134,13 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
       for (let i = 0; i < effectiveSpecs.length; i++) {
         const sp = effectiveSpecs[i]!;
         const rubric = getSpecialityRubric(sp.specName);
+        const perSpecParts = sp.specId ? (c.mcqPartsBySpec?.[sp.specId] ?? c.mcqPartsBySpec?.[String(sp.specId)]) : undefined;
         const perSpecMcqRaw = sp.specId ? c.mcqScoresBySpec?.[sp.specId] ?? c.mcqScoresBySpec?.[String(sp.specId)] : undefined;
         const mcq = perSpecMcqRaw !== undefined && perSpecMcqRaw !== null ? Number(perSpecMcqRaw) : fallbackMcq;
+        const mcqCommon = perSpecParts?.commonScore != null
+          ? Number(perSpecParts.commonScore)
+          : (rubric.mcqMax === 25 ? mcq : null);
+        const mcqSpecPart = perSpecParts?.specialityPartScore != null ? Number(perSpecParts.specialityPartScore) : null;
         const candViva = sp.specId
           ? scores
               .filter(
@@ -169,6 +177,9 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
           segment: getSpecialitySegment(sp.specName),
           allSpecialitiesCount: effectiveSpecs.length,
           mcq,
+          mcqCommon,
+          mcqSpecPart,
+          hasSplitMcq: rubric.hasSplitMcq,
           mcqMax: rubric.mcqMax,
           viva,
           vivaMax: rubric.vivaMax,
@@ -395,6 +406,11 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
               <p className="text-sm font-bold text-slate-600">No marks records match the active filters</p>
             </div>
           ) : (
+            (() => {
+              const selectedSpecObj = selectedSpec !== "all" ? specialities.find((s) => String(s.id) === selectedSpec) : null;
+              const selectedRubric = selectedSpecObj ? getSpecialityRubric(selectedSpecObj.name) : null;
+              const showSplitColumns = Boolean(selectedRubric?.hasSplitMcq);
+              return (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
@@ -403,8 +419,22 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                     <th className="py-3.5 px-4 w-28">Code</th>
                     <th className="py-3.5 px-4">Candidate Name</th>
                     <th className="py-3.5 px-4">Speciality</th>
-                    <th className="py-3.5 px-4 w-28 text-center">MCQ</th>
-                    <th className="py-3.5 px-4 w-28 text-center">Viva</th>
+                    {showSplitColumns ? (
+                      <>
+                        <th className="py-3.5 px-3 w-24 text-center">Common (/25)</th>
+                        <th className="py-3.5 px-3 w-24 text-center">Spec (/15)</th>
+                        <th className="py-3.5 px-4 w-28 text-center">Viva (/60)</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-3.5 px-4 w-28 text-center">
+                          {selectedRubric ? `MCQ (/${selectedRubric.mcqMax})` : "MCQ"}
+                        </th>
+                        <th className="py-3.5 px-4 w-28 text-center">
+                          {selectedRubric ? `Viva (/${selectedRubric.vivaMax})` : "Viva"}
+                        </th>
+                      </>
+                    )}
                     <th className="py-3.5 px-4 w-32 text-center">Mind Matters (/10)</th>
                     <th className="py-3.5 px-4 w-28 text-center">Total (/{FELLOWSHIP_TOTAL_MAX})</th>
                     <th className="py-3.5 px-4 w-36 text-right">Viva Panel / Status</th>
@@ -438,14 +468,36 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                           {row.specialityName}
                         </Badge>
                       </td>
-                      <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-900">
-                        {row.mcq !== null ? (
-                          <>
-                            {row.mcq.toFixed(1)}
-                            <span className="text-[10px] font-normal text-slate-400">/{row.mcqMax}</span>
-                          </>
-                        ) : <span className="text-slate-300">—</span>}
-                      </td>
+                      {showSplitColumns ? (
+                        <>
+                          <td className="py-3.5 px-3 text-center font-mono font-bold text-slate-900">
+                            {row.mcqCommon !== null ? (
+                              <>{row.mcqCommon.toFixed(1)}<span className="text-[10px] font-normal text-slate-400">/25</span></>
+                            ) : <span className="text-slate-300">—</span>}
+                          </td>
+                          <td className="py-3.5 px-3 text-center font-mono font-bold text-slate-900">
+                            {row.mcqSpecPart !== null ? (
+                              <>{row.mcqSpecPart.toFixed(1)}<span className="text-[10px] font-normal text-slate-400">/15</span></>
+                            ) : <span className="text-slate-300">—</span>}
+                          </td>
+                        </>
+                      ) : (
+                        <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-900">
+                          {row.mcq !== null ? (
+                            <div className="flex flex-col items-center">
+                              <span>
+                                {row.mcq.toFixed(1)}
+                                <span className="text-[10px] font-normal text-slate-400">/{row.mcqMax}</span>
+                              </span>
+                              {row.hasSplitMcq && (row.mcqCommon !== null || row.mcqSpecPart !== null) && (
+                                <span className="text-[9px] font-semibold text-slate-500">
+                                  ({row.mcqCommon ?? 0} + {row.mcqSpecPart ?? 0})
+                                </span>
+                              )}
+                            </div>
+                          ) : <span className="text-slate-300">—</span>}
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 text-center font-mono font-bold">
                         {row.viva !== null ? (
                           <span className="px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
@@ -488,6 +540,8 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                 </tbody>
               </table>
             </div>
+              );
+            })()
           )}
         </CardContent>
       </Card>

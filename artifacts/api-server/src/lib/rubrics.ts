@@ -1,6 +1,9 @@
 export interface SpecialityRubric {
   key: string;
   mcqMax: number;
+  hasSplitMcq: boolean;
+  mcqCommonMax: number;
+  mcqSpecMax: number;
   vivaMax: number;
   mindMatterMax: number;
   totalMax: number;
@@ -36,6 +39,9 @@ export function getSpecialityRubric(specName: string | null | undefined): Specia
     return {
       key,
       mcqMax: 25,
+      hasSplitMcq: false,
+      mcqCommonMax: 25,
+      mcqSpecMax: 0,
       vivaMax: 75,
       mindMatterMax: MIND_MATTER_MAX,
       totalMax: FELLOWSHIP_TOTAL_MAX,
@@ -46,6 +52,9 @@ export function getSpecialityRubric(specName: string | null | undefined): Specia
     return {
       key,
       mcqMax: 40,
+      hasSplitMcq: false,
+      mcqCommonMax: 0,
+      mcqSpecMax: 0,
       vivaMax: 60,
       mindMatterMax: MIND_MATTER_MAX,
       totalMax: FELLOWSHIP_TOTAL_MAX,
@@ -55,10 +64,13 @@ export function getSpecialityRubric(specName: string | null | undefined): Specia
   return {
     key,
     mcqMax: 40,
+    hasSplitMcq: true,
+    mcqCommonMax: 25,
+    mcqSpecMax: 15,
     vivaMax: 60,
     mindMatterMax: MIND_MATTER_MAX,
     totalMax: FELLOWSHIP_TOTAL_MAX,
-    mcqNote: "40 MCQs (25 Common + 15 Speciality)",
+    mcqNote: "25 Common + 15 Speciality MCQs",
   };
 }
 

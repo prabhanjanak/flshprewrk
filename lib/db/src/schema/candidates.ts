@@ -48,6 +48,8 @@ export const candidateMcqScoresTable = pgTable("candidate_mcq_scores", {
   candidateId: integer("candidate_id").notNull(),
   specialityId: integer("speciality_id").notNull(),
   score: real("score").notNull(),
+  commonScore: real("common_score"),
+  specialityPartScore: real("speciality_part_score"),
   maxScore: integer("max_score").notNull().default(40),
   enteredBy: integer("entered_by"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),

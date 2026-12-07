@@ -25,6 +25,11 @@ interface CandidateRank {
   candidateCode: string;
   fullName: string;
   mcqScore: number;
+  mcqCommonScore?: number | null;
+  mcqSpecPartScore?: number | null;
+  hasSplitMcq?: boolean;
+  mcqMax?: number;
+  vivaMax?: number;
   psychometricScore: number;
   interviewScore: number;
   totalScore: number;
@@ -570,15 +575,30 @@ export default function RankingsPage() {
           </CardHeader>
 
           <div className="overflow-x-auto">
+            {(() => {
+              const activeSpecRubric = selectedSpeciality !== "all" ? getSpecialityRubric(currentSpecName) : null;
+              const showSplitMcqCols = Boolean(activeSpecRubric?.hasSplitMcq);
+              return (
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-slate-50/80 border-b border-slate-200/80 text-xs uppercase font-extrabold text-slate-600 tracking-wider">
                   <th className="px-4 py-3.5 text-left w-20">Rank</th>
                   <th className="px-4 py-3.5 text-left">Candidate Dossier</th>
                   <th className="px-3 py-3.5 text-left">Specialization</th>
-                  <th className="px-3 py-3.5 text-center w-24">MCQ</th>
+                  {showSplitMcqCols ? (
+                    <>
+                      <th className="px-3 py-3.5 text-center w-24">Common (/25)</th>
+                      <th className="px-3 py-3.5 text-center w-24">Spec (/15)</th>
+                    </>
+                  ) : (
+                    <th className="px-3 py-3.5 text-center w-24">
+                      {activeSpecRubric ? `MCQ (/${activeSpecRubric.mcqMax})` : "MCQ"}
+                    </th>
+                  )}
+                  <th className="px-3 py-3.5 text-center w-28">
+                    {activeSpecRubric ? `Doctor Viva (/${activeSpecRubric.vivaMax})` : "Doctor Viva"}
+                  </th>
                   <th className="px-3 py-3.5 text-center w-28">Mind Matter (/10)</th>
-                  <th className="px-3 py-3.5 text-center w-28">Doctor Viva</th>
                   <th className="px-3 py-3.5 text-center w-28">Total (/{FELLOWSHIP_TOTAL_MAX})</th>
                   <th className="px-3 py-3.5 text-left">Status & Unit</th>
                   <th className="px-4 py-3.5 text-right w-48">Actions</th>
@@ -661,27 +681,42 @@ export default function RankingsPage() {
                         )}
                       </td>
 
-                      {/* MCQ Score (/25 or /40) */}
-                      <td className="px-3 py-4 text-center font-mono font-bold text-slate-800">
-                        {(() => {
-                          const rowRubric = getSpecialityRubric(
-                            selectedSpeciality !== "all" ? currentSpecName : (r.topPreference || currentSpecName)
-                          );
-                          return (
-                            <>
-                              {Number(r.mcqScore ?? 0).toFixed(1)}
-                              <span className="text-[10px] font-normal text-slate-400">/{rowRubric.mcqMax}</span>
-                            </>
-                          );
-                        })()}
-                      </td>
-
-                      {/* Mind Matters (/10) */}
-                      <td className="px-3 py-4 text-center">
-                        <span className="font-mono font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                          {Number(r.psychometricScore ?? 0).toFixed(1)}
-                        </span>
-                      </td>
+                      {/* MCQ Columns (Split 25 + 15 for Cornea/Glaucoma/Pediatric/Oculoplasty, or single column) */}
+                      {showSplitMcqCols ? (
+                        <>
+                          <td className="px-3 py-4 text-center font-mono font-bold text-slate-800">
+                            {r.mcqCommonScore != null ? (
+                              <>{Number(r.mcqCommonScore).toFixed(1)}<span className="text-[10px] font-normal text-slate-400">/25</span></>
+                            ) : "—"}
+                          </td>
+                          <td className="px-3 py-4 text-center font-mono font-bold text-slate-800">
+                            {r.mcqSpecPartScore != null ? (
+                              <>{Number(r.mcqSpecPartScore).toFixed(1)}<span className="text-[10px] font-normal text-slate-400">/15</span></>
+                            ) : "—"}
+                          </td>
+                        </>
+                      ) : (
+                        <td className="px-3 py-4 text-center font-mono font-bold text-slate-800">
+                          {(() => {
+                            const rowRubric = getSpecialityRubric(
+                              selectedSpeciality !== "all" ? currentSpecName : (r.topPreference || currentSpecName)
+                            );
+                            return (
+                              <div className="flex flex-col items-center">
+                                <span>
+                                  {Number(r.mcqScore ?? 0).toFixed(1)}
+                                  <span className="text-[10px] font-normal text-slate-400">/{rowRubric.mcqMax}</span>
+                                </span>
+                                {rowRubric.hasSplitMcq && (r.mcqCommonScore != null || r.mcqSpecPartScore != null) && (
+                                  <span className="text-[9px] font-semibold text-slate-500">
+                                    ({r.mcqCommonScore ?? 0}+{r.mcqSpecPartScore ?? 0})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </td>
+                      )}
 
                       {/* Doctor Viva (/60 or /75) */}
                       <td className="px-3 py-4 text-center">
@@ -702,6 +737,13 @@ export default function RankingsPage() {
                             );
                           })()
                         )}
+                      </td>
+
+                      {/* Mind Matters (/10) */}
+                      <td className="px-3 py-4 text-center">
+                        <span className="font-mono font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                          {Number(r.psychometricScore ?? 0).toFixed(1)}
+                        </span>
                       </td>
 
                       {/* Total Score (/110) */}
@@ -795,6 +837,8 @@ export default function RankingsPage() {
                 })}
               </tbody>
             </table>
+              );
+            })()}
           </div>
         </Card>
       )}

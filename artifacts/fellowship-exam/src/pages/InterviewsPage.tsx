@@ -2691,14 +2691,18 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
   const updateScoreMutation = useMutation({
     mutationFn: ({ 
       candidateId, 
-      mcqScore, 
+      mcqScore,
+      commonScore,
+      specialityPartScore,
       psychometricScore, 
       vivaScore,
       targetDoctorId,
       specialityId,
     }: { 
       candidateId: number; 
-      mcqScore?: number | null; 
+      mcqScore?: number | null;
+      commonScore?: number | null;
+      specialityPartScore?: number | null;
       psychometricScore?: number | null; 
       vivaScore?: number | null; 
       targetDoctorId?: number | null;
@@ -2709,6 +2713,8 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
         : (selectedSpec !== "all" ? Number(selectedSpec) : null);
       return api.patch(`/candidates/${candidateId}/marks`, {
         mcqScore,
+        commonScore,
+        specialityPartScore,
         psychometricScore,
         vivaScore,
         specialityId: specId,
@@ -2945,14 +2951,30 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
               No candidates found matching the active selection.
             </div>
           ) : (
+            (() => {
+              const selectedSpecObj = selectedSpec !== "all" ? specialities.find(s => String(s.id) === selectedSpec) : null;
+              const activeSpecRubric = selectedSpecObj ? getSpecialityRubric(selectedSpecObj.name) : null;
+              const showSplitCols = Boolean(activeSpecRubric?.hasSplitMcq);
+              return (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/40 text-slate-455 text-[10px] font-black uppercase tracking-widest">
                     <th className="text-left px-6 py-3.5 font-black">Candidate</th>
                     <th className="text-center px-4 py-3.5 font-black w-24">Code</th>
-                    <th className="text-right px-4 py-3.5 font-black w-28">MCQ</th>
-                    <th className="text-right px-4 py-3.5 font-black w-36">VIVA</th>
+                    {showSplitCols ? (
+                      <>
+                        <th className="text-right px-4 py-3.5 font-black w-28">Common (/25)</th>
+                        <th className="text-right px-4 py-3.5 font-black w-28">Spec (/15)</th>
+                      </>
+                    ) : (
+                      <th className="text-right px-4 py-3.5 font-black w-28">
+                        {activeSpecRubric ? `MCQ (/${activeSpecRubric.mcqMax})` : "MCQ"}
+                      </th>
+                    )}
+                    <th className="text-right px-4 py-3.5 font-black w-36">
+                      {activeSpecRubric ? `VIVA (/${activeSpecRubric.vivaMax})` : "VIVA"}
+                    </th>
                     <th className="text-right px-4 py-3.5 font-black w-36">Mind Matter (Max 10)</th>
                     <th className="text-right px-6 py-3.5 font-black w-32">Total (Max {FELLOWSHIP_TOTAL_MAX})</th>
                   </tr>
@@ -3006,10 +3028,13 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                     return visibleRows.map((rowSpec, rowIdx) => {
                       const currentSpecId = rowSpec.specId;
                       const rowRubric = getSpecialityRubric(rowSpec.specName);
+                      const perSpecParts = currentSpecId ? c.mcqPartsBySpec?.[currentSpecId] : undefined;
                       const perSpecMcq = currentSpecId && c.mcqScoresBySpec?.[currentSpecId] !== undefined
                         ? Number(c.mcqScoresBySpec[currentSpecId])
                         : undefined;
                       const rowMcqScore = perSpecMcq !== undefined ? perSpecMcq : fallbackMcqScore;
+                      const rowCommonScore = perSpecParts?.commonScore != null ? Number(perSpecParts.commonScore) : null;
+                      const rowSpecPartScore = perSpecParts?.specialityPartScore != null ? Number(perSpecParts.specialityPartScore) : null;
 
                       // VIVA scores belong strictly to this row's speciality
                       const candidateVivaScores = scores
@@ -3056,20 +3081,53 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                               {c.candidateCode}
                             </span>
                           </td>
-                          <td className="px-4 py-4 text-right">
-                            <EditableCell
-                              value={rowMcqScore}
-                              max={rowRubric.mcqMax}
-                              canEdit={canEdit}
-                              onSave={async (val) => {
-                                await updateScoreMutation.mutateAsync({
-                                  candidateId: c.id,
-                                  mcqScore: val,
-                                  specialityId: currentSpecId ?? null,
-                                });
-                              }}
-                            />
-                          </td>
+                          {showSplitCols ? (
+                            <>
+                              <td className="px-4 py-4 text-right">
+                                <EditableCell
+                                  value={rowCommonScore}
+                                  max={25}
+                                  canEdit={canEdit}
+                                  onSave={async (val) => {
+                                    await updateScoreMutation.mutateAsync({
+                                      candidateId: c.id,
+                                      commonScore: val,
+                                      specialityId: currentSpecId ?? null,
+                                    });
+                                  }}
+                                />
+                              </td>
+                              <td className="px-4 py-4 text-right">
+                                <EditableCell
+                                  value={rowSpecPartScore}
+                                  max={15}
+                                  canEdit={canEdit}
+                                  onSave={async (val) => {
+                                    await updateScoreMutation.mutateAsync({
+                                      candidateId: c.id,
+                                      specialityPartScore: val,
+                                      specialityId: currentSpecId ?? null,
+                                    });
+                                  }}
+                                />
+                              </td>
+                            </>
+                          ) : (
+                            <td className="px-4 py-4 text-right">
+                              <EditableCell
+                                value={rowMcqScore}
+                                max={rowRubric.mcqMax}
+                                canEdit={canEdit}
+                                onSave={async (val) => {
+                                  await updateScoreMutation.mutateAsync({
+                                    candidateId: c.id,
+                                    mcqScore: val,
+                                    specialityId: currentSpecId ?? null,
+                                  });
+                                }}
+                              />
+                            </td>
+                          )}
                           <td className="px-4 py-4 text-right">
                             <div className="flex flex-col items-end gap-1">
                               <EditableCell
@@ -3121,6 +3179,8 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                 </tbody>
               </table>
             </div>
+              );
+            })()
           )}
         </CardContent>
       </Card>

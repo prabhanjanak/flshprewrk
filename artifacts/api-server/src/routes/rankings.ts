@@ -264,6 +264,9 @@ router.get(
         const activeMcq = filters.specFilter
           ? (s.specialityMcqScores?.[filters.specFilter] ?? s.mcqScore)
           : (topSpecId ? (s.specialityMcqScores?.[topSpecId] ?? s.mcqScore) : s.mcqScore);
+        const activeMcqParts = filters.specFilter
+          ? s.specialityMcqParts?.[filters.specFilter]
+          : (topSpecId ? s.specialityMcqParts?.[topSpecId] : undefined);
         const activeRubric = getSpecialityRubric(topSpec?.name);
 
         return {
@@ -271,6 +274,11 @@ router.get(
           candidateCode: s.candidateCode,
           fullName: s.fullName,
           mcqScore: activeMcq,
+          mcqCommonScore: activeMcqParts?.commonScore ?? null,
+          mcqSpecPartScore: activeMcqParts?.specialityPartScore ?? null,
+          hasSplitMcq: activeRubric.hasSplitMcq,
+          mcqCommonMax: activeRubric.mcqCommonMax,
+          mcqSpecMax: activeRubric.mcqSpecMax,
           mcqMax: activeRubric.mcqMax,
           vivaMax: activeRubric.vivaMax,
           totalMax: FELLOWSHIP_TOTAL_MAX,
@@ -285,11 +293,15 @@ router.get(
           specialityBreakdown: s.preferenceSpecIds.map((id) => {
             const sp = allSpecs.find((x) => x.id === id);
             const r = getSpecialityRubric(sp?.name);
+            const parts = s.specialityMcqParts?.[id];
             return {
               specialityId: id,
               specialityName: sp?.name ?? "",
               specialityCode: sp?.code ?? "",
               mcqScore: s.specialityMcqScores?.[id] ?? s.mcqScore,
+              mcqCommonScore: parts?.commonScore ?? null,
+              mcqSpecPartScore: parts?.specialityPartScore ?? null,
+              hasSplitMcq: r.hasSplitMcq,
               mcqMax: r.mcqMax,
               vivaMax: r.vivaMax,
               vivaScore: s.specialityInterviewScores[id] ?? 0,
@@ -372,6 +384,7 @@ router.get(
           const totalScore = s.specialityScores[spec.id] ?? 0;
           const intScore = s.specialityInterviewScores[spec.id] ?? 0;
           const specMcq = s.specialityMcqScores?.[spec.id] ?? s.mcqScore;
+          const specMcqParts = s.specialityMcqParts?.[spec.id];
           const rubric = getSpecialityRubric(spec.name);
           const cand = candMap.get(s.candidateId);
           const otherSpecs = s.preferenceSpecIds
@@ -380,22 +393,49 @@ router.get(
             .filter(Boolean)
             .join(", ");
 
+          const mcqCols: Record<string, any> = rubric.hasSplitMcq
+            ? {
+                "Common MCQ (/25)": specMcqParts?.commonScore != null ? Number(specMcqParts.commonScore.toFixed(1)) : "—",
+                "Spec MCQ (/15)": specMcqParts?.specialityPartScore != null ? Number(specMcqParts.specialityPartScore.toFixed(1)) : "—",
+              }
+            : {
+                [`MCQ (/${rubric.mcqMax})`]: Number(specMcq.toFixed(1)),
+              };
+
           const row = {
             "Rank": rank,
             "Application No": s.candidateCode,
             "Student Name": s.fullName,
             "Speciality": spec.name,
             "Other Applied Specialities": otherSpecs || "—",
-            "MCQ Score": Number(specMcq.toFixed(1)),
-            "MCQ Max": rubric.mcqMax,
+            ...mcqCols,
+            [`Doctor Viva (/${rubric.vivaMax})`]: isPending ? "Pending" : Number(intScore.toFixed(1)),
             "Mind Matters (/10)": Number(s.psychometricScore.toFixed(1)),
-            "Doctor Viva": isPending ? "Pending" : Number(intScore.toFixed(1)),
-            "Viva Max": rubric.vivaMax,
             "Total (/110)": Number(totalScore.toFixed(2)),
             "Status": cand?.status || "approved",
             "Allocated Unit": cand?.unitId ? (unitMap.get(cand.unitId) || "—") : "—",
           };
-          consolidatedRows.push(row);
+          consolidatedRows.push({
+            "Rank": rank,
+            "Application No": s.candidateCode,
+            "Student Name": s.fullName,
+            "Speciality": spec.name,
+            "Other Applied Specialities": otherSpecs || "—",
+            "Common MCQ (/25)": rubric.hasSplitMcq
+              ? (specMcqParts?.commonScore != null ? Number(specMcqParts.commonScore.toFixed(1)) : "—")
+              : (rubric.mcqMax === 25 ? Number(specMcq.toFixed(1)) : "—"),
+            "Spec MCQ (/15)": rubric.hasSplitMcq
+              ? (specMcqParts?.specialityPartScore != null ? Number(specMcqParts.specialityPartScore.toFixed(1)) : "—")
+              : "—",
+            "MCQ Total": Number(specMcq.toFixed(1)),
+            "MCQ Max": rubric.mcqMax,
+            "Doctor Viva": isPending ? "Pending" : Number(intScore.toFixed(1)),
+            "Viva Max": rubric.vivaMax,
+            "Mind Matters (/10)": Number(s.psychometricScore.toFixed(1)),
+            "Total (/110)": Number(totalScore.toFixed(2)),
+            "Status": cand?.status || "approved",
+            "Allocated Unit": cand?.unitId ? (unitMap.get(cand.unitId) || "—") : "—",
+          });
           return row;
         });
 
@@ -496,6 +536,7 @@ router.get(
                 .map((id) => specNameMap.get(id))
                 .filter((n): n is string => Boolean(n));
 
+              const parts = s.specialityMcqParts?.[spec.id];
               return {
                 rank: isPending ? null : (s.specialityRanks[spec.id] ?? null),
                 candidateCode: s.candidateCode,
@@ -503,6 +544,8 @@ router.get(
                 qualification: qual,
                 otherSpecialities: otherSpecs,
                 mcqScore: s.specialityMcqScores?.[spec.id] ?? s.mcqScore,
+                mcqCommonScore: parts?.commonScore ?? null,
+                mcqSpecPartScore: parts?.specialityPartScore ?? null,
                 psychometricScore: s.psychometricScore,
                 vivaScore: isPending ? null : (s.specialityInterviewScores[spec.id] ?? null),
                 totalScore: s.specialityScores[spec.id] ?? null,

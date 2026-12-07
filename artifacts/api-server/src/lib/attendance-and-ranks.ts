@@ -17,6 +17,8 @@ export interface AttendanceRow {
   preferenceOrder?: number | null;
   allSpecialities: string[];
   mcqScore?: number | null;
+  mcqCommonScore?: number | null;
+  mcqSpecPartScore?: number | null;
   psychometricScore?: number | null;
   vivaScore?: number | null;
   status: string;
@@ -36,6 +38,8 @@ export interface RankSheetRow {
   qualification?: string | null;
   otherSpecialities?: string[];
   mcqScore: number | null;
+  mcqCommonScore?: number | null;
+  mcqSpecPartScore?: number | null;
   psychometricScore: number | null;
   vivaScore: number | null;
   totalScore: number | null;
@@ -356,7 +360,11 @@ export async function generateAttendanceSheetPdf(options: {
 
         // 6. MCQ Score / Present box
         doc.font("Helvetica-Bold").fontSize(8).fillColor("#1E293B");
-        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/${groupRubric.mcqMax}` : "[  ] P";
+        const mcqText = row.mcqScore != null
+          ? (groupRubric.hasSplitMcq && (row.mcqCommonScore != null || row.mcqSpecPartScore != null)
+            ? `${Number(row.mcqCommonScore ?? 0).toFixed(0)}+${Number(row.mcqSpecPartScore ?? 0).toFixed(0)}=${Number(row.mcqScore).toFixed(1)}`
+            : `${Number(row.mcqScore).toFixed(1)}/${groupRubric.mcqMax}`)
+          : "[  ] P";
         doc.text(mcqText, cx + 2, curY + 11, { width: cols[5]!.w - 4, align: "center" });
         cx += cols[5]!.w;
 
@@ -401,6 +409,14 @@ export function generateAttendanceSheetExcel(options: {
       const otherSpecs = r.allSpecialities.filter(
         (s) => s.toLowerCase() !== group.specialityName.toLowerCase()
       );
+      const mcqFields: Record<string, any> = grpRubric.hasSplitMcq
+        ? {
+            "Common MCQ (/25)": r.mcqCommonScore != null ? Number(r.mcqCommonScore.toFixed(1)) : "Pending",
+            "Spec MCQ (/15)": r.mcqSpecPartScore != null ? Number(r.mcqSpecPartScore.toFixed(1)) : "Pending",
+          }
+        : {
+            [`MCQ Marks (/${grpRubric.mcqMax})`]: r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
+          };
       const record = {
         "S.No": i + 1,
         "Speciality": group.specialityName,
@@ -414,14 +430,17 @@ export function generateAttendanceSheetExcel(options: {
         "Email": r.email,
         "PG Qualification": r.qualification || "—",
         "Medical College": r.college || "—",
-        [`MCQ Marks (/${grpRubric.mcqMax})`]: r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
-        "Mind Matter (/10)": r.psychometricScore != null ? Number(r.psychometricScore.toFixed(1)) : "Pending",
+        ...mcqFields,
         [`Doctor Viva (/${grpRubric.vivaMax})`]: r.vivaScore != null ? Number(r.vivaScore.toFixed(1)) : "Pending",
+        "Mind Matter (/10)": r.psychometricScore != null ? Number(r.psychometricScore.toFixed(1)) : "Pending",
         "Attendance Status": "",
         "Candidate Signature": "",
         "Panel / Remarks": "",
       };
-      consolidatedRows.push(record);
+      consolidatedRows.push({
+        ...record,
+        "MCQ Score": r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
+      });
       return record;
     });
 
@@ -477,14 +496,28 @@ export async function generateRankSheetPdf(options: {
 
     const buildColsForGroup = (groupSpecName: string) => {
       const rubric = getSpecialityRubric(groupSpecName);
+      if (rubric.hasSplitMcq) {
+        return [
+          { label: "Rank", w: 38, align: "center" as const },
+          { label: "Code", w: 74, align: "left" as const },
+          { label: "Candidate Name", w: 154, align: "left" as const },
+          { label: "PG Qualification", w: 112, align: "left" as const },
+          { label: "Common (/25)", w: 56, align: "center" as const },
+          { label: "Spec (/15)", w: 56, align: "center" as const },
+          { label: `Doctor Viva (/${rubric.vivaMax})`, w: 68, align: "center" as const },
+          { label: "Mind Matter (/10)", w: 66, align: "center" as const },
+          { label: `Total (/${FELLOWSHIP_TOTAL_MAX})`, w: 62, align: "center" as const },
+          { label: "Status / Unit", w: 99.8, align: "left" as const },
+        ];
+      }
       return [
         { label: "Rank", w: 42, align: "center" as const },
         { label: "Code", w: 78, align: "left" as const },
         { label: "Candidate Name", w: 165, align: "left" as const },
         { label: "PG Qualification", w: 125, align: "left" as const },
         { label: `MCQ (/${rubric.mcqMax})`, w: 62, align: "center" as const },
-        { label: "Mind Matter (/10)", w: 72, align: "center" as const },
         { label: `Doctor Viva (/${rubric.vivaMax})`, w: 72, align: "center" as const },
+        { label: "Mind Matter (/10)", w: 72, align: "center" as const },
         { label: `Total (/${FELLOWSHIP_TOTAL_MAX})`, w: 68, align: "center" as const },
         { label: "Status / Unit", w: 101.8, align: "left" as const },
       ];
@@ -494,9 +527,9 @@ export async function generateRankSheetPdf(options: {
       const h = 22;
       doc.rect(left, y, pageWidth, h).fill("#1E293B");
       let cx = left;
-      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#FFFFFF");
+      doc.font("Helvetica-Bold").fontSize(7.2).fillColor("#FFFFFF");
       for (const col of cols) {
-        doc.text(col.label, cx + 4, y + 7, { width: col.w - 8, align: col.align });
+        doc.text(col.label, cx + 3, y + 7, { width: col.w - 6, align: col.align });
         cx += col.w;
       }
       return y + h;
@@ -511,12 +544,15 @@ export async function generateRankSheetPdf(options: {
         .strokeColor("#CBD5E1")
         .lineWidth(0.6)
         .stroke();
+      const formulaText = rubric.hasSplitMcq
+        ? `Total Formula: Common (Max 25) + Speciality (Max 15) + Viva (Max ${rubric.vivaMax}) + Mind Matter (Max 10) = ${FELLOWSHIP_TOTAL_MAX} Marks`
+        : `Total Formula: MCQ (Max ${rubric.mcqMax}) + Doctor Viva (Max ${rubric.vivaMax}) + Mind Matter (Max 10) = ${FELLOWSHIP_TOTAL_MAX} Marks`;
       doc
         .font("Helvetica")
         .fontSize(8)
         .fillColor("#334155")
         .text(
-          `Total Formula: MCQ (Max ${rubric.mcqMax}) + Mind Matter (Max 10) + Doctor Interview Viva (Max ${rubric.vivaMax}) = ${FELLOWSHIP_TOTAL_MAX} Marks        |        Controller of Examinations: ______________________`,
+          `${formulaText}        |        Controller of Examinations: ______________________`,
           left,
           fy + 10,
           { width: pageWidth }
@@ -547,7 +583,9 @@ export async function generateRankSheetPdf(options: {
         "OFFICIAL FELLOWSHIP MERIT RANK SHEET",
         `${options.programName}${options.academicSession ? ` (${options.academicSession})` : ""}`,
         `SPECIALITY MERIT LIST: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
-        `Total Candidates: ${group.rows.length}   |   Max Marks: ${FELLOWSHIP_TOTAL_MAX} (${groupRubric.mcqMax} MCQ + ${groupRubric.vivaMax} Viva + 10 MM)`,
+        groupRubric.hasSplitMcq
+          ? `Total Candidates: ${group.rows.length}   |   Max Marks: ${FELLOWSHIP_TOTAL_MAX} (25 Common + 15 Spec + ${groupRubric.vivaMax} Viva + 10 MM)`
+          : `Total Candidates: ${group.rows.length}   |   Max Marks: ${FELLOWSHIP_TOTAL_MAX} (${groupRubric.mcqMax} MCQ + ${groupRubric.vivaMax} Viva + 10 MM)`,
         "#1E40AF"
       );
       curY = drawTableHeader(curY, cols);
@@ -609,42 +647,67 @@ export async function generateRankSheetPdf(options: {
         doc.text(row.qualification || "—", cx + 4, textY, { width: cols[3]!.w - 8, ellipsis: true });
         cx += cols[3]!.w;
 
-        // MCQ
-        doc.font("Helvetica").fontSize(8.5).fillColor("#0F172A");
-        doc.text(row.mcqScore != null ? row.mcqScore.toFixed(1) : "—", cx + 2, textY, {
-          width: cols[4]!.w - 4,
-          align: "center",
-        });
-        cx += cols[4]!.w;
+        let colIdx = 4;
+        if (groupRubric.hasSplitMcq) {
+          // Common MCQ (/25)
+          doc.font("Helvetica").fontSize(8.5).fillColor("#0F172A");
+          doc.text(row.mcqCommonScore != null ? row.mcqCommonScore.toFixed(1) : "—", cx + 2, textY, {
+            width: cols[colIdx]!.w - 4,
+            align: "center",
+          });
+          cx += cols[colIdx]!.w;
+          colIdx++;
 
-        // Mind Matter
-        doc.font("Helvetica").fontSize(8.5).fillColor("#B45309");
-        doc.text(row.psychometricScore != null ? row.psychometricScore.toFixed(1) : "—", cx + 2, textY, {
-          width: cols[5]!.w - 4,
-          align: "center",
-        });
-        cx += cols[5]!.w;
+          // Speciality MCQ (/15)
+          doc.font("Helvetica").fontSize(8.5).fillColor("#0F172A");
+          doc.text(row.mcqSpecPartScore != null ? row.mcqSpecPartScore.toFixed(1) : "—", cx + 2, textY, {
+            width: cols[colIdx]!.w - 4,
+            align: "center",
+          });
+          cx += cols[colIdx]!.w;
+          colIdx++;
+        } else {
+          // Single MCQ column (/25 or /40)
+          doc.font("Helvetica").fontSize(8.5).fillColor("#0F172A");
+          doc.text(row.mcqScore != null ? row.mcqScore.toFixed(1) : "—", cx + 2, textY, {
+            width: cols[colIdx]!.w - 4,
+            align: "center",
+          });
+          cx += cols[colIdx]!.w;
+          colIdx++;
+        }
 
-        // Doctor Viva
+        // Doctor Viva (/60 or /75)
         doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#4338CA");
         doc.text(row.vivaScore != null ? row.vivaScore.toFixed(1) : "Pending", cx + 2, textY, {
-          width: cols[6]!.w - 4,
+          width: cols[colIdx]!.w - 4,
           align: "center",
         });
-        cx += cols[6]!.w;
+        cx += cols[colIdx]!.w;
+        colIdx++;
 
-        // Total
+        // Mind Matter (/10)
+        doc.font("Helvetica").fontSize(8.5).fillColor("#B45309");
+        doc.text(row.psychometricScore != null ? row.psychometricScore.toFixed(1) : "—", cx + 2, textY, {
+          width: cols[colIdx]!.w - 4,
+          align: "center",
+        });
+        cx += cols[colIdx]!.w;
+        colIdx++;
+
+        // Total (/110)
         doc.font("Helvetica-Bold").fontSize(9).fillColor("#0F172A");
         doc.text(row.totalScore != null ? row.totalScore.toFixed(1) : "—", cx + 2, textY, {
-          width: cols[7]!.w - 4,
+          width: cols[colIdx]!.w - 4,
           align: "center",
         });
-        cx += cols[7]!.w;
+        cx += cols[colIdx]!.w;
+        colIdx++;
 
         // Status / Unit
         doc.font("Helvetica").fontSize(7.5).fillColor("#334155");
         const statusStr = row.unitName ? `${row.status.toUpperCase()} (${row.unitName})` : row.status.toUpperCase();
-        doc.text(statusStr, cx + 4, textY, { width: cols[8]!.w - 8, ellipsis: true });
+        doc.text(statusStr, cx + 4, textY, { width: cols[colIdx]!.w - 8, ellipsis: true });
 
         curY += rowH;
       });

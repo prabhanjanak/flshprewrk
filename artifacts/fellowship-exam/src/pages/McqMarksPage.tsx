@@ -33,7 +33,7 @@ export default function McqMarksPage() {
             </div>
             <h1 className="text-2xl md:text-3xl font-black tracking-tight">MCQ Marks Entry (25 / 40 Marks)</h1>
             <p className="text-blue-100/80 text-xs md:text-sm max-w-2xl">
-              Enter written MCQ scores per speciality (no negative marking): <strong>Max 25</strong> for IOL &amp; Phaco Refractive; <strong>Max 40</strong> for VR, MR, Cornea, Glaucoma, Pediatric &amp; Oculoplasty. Each speciality paper is stored independently.
+              Enter MCQ scores per speciality (no negative marking): <strong>IOL &amp; Phaco Refractive (/25)</strong>; <strong>VR &amp; MR (/40)</strong>; <strong>Cornea, Glaucoma, Pediatric &amp; Oculoplasty</strong> split into <strong>25 Common + 15 Speciality</strong>.
             </p>
           </div>
         </div>

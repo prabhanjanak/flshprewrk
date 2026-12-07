@@ -26,6 +26,7 @@ interface Candidate {
   absentReason?: string | null;
   mcqScore?: number | string | null;
   mcqScoresBySpec?: Record<number, number>;
+  mcqPartsBySpec?: Record<number, { commonScore: number | null; specialityPartScore: number | null; score: number }>;
   psychometricScore?: number | string | null;
   specializations?: string[];
   applications?: any[];
@@ -70,8 +71,9 @@ interface McqMarksTabProps {
 export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTabProps) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "super_admin";
-  // Keyed as `${candidateId}:${specialityId ?? "default"}` so VR, MR, IOL, Cornea etc. store separate MCQ scores cleanly
+  // Keyed as `${candidateId}:${specialityId ?? "default"}`
   const [marks, setMarks] = useState<Record<string, string>>({});
+  const [splitMarks, setSplitMarks] = useState<Record<string, { common: string; specPart: string }>>({});
   const [dirty, setDirty] = useState<Set<string>>(new Set());
   const [justSaved, setJustSaved] = useState<Set<string>>(new Set());
 
@@ -112,8 +114,8 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   );
   const activeRubric = activeSpecObj ? getSpecialityRubric(activeSpecObj.name) : null;
 
-  const getCandidateSpecEntries = (c: Candidate): { specId: number | null; specName: string; mcqMax: number }[] => {
-    const byKey = new Map<string, { specId: number | null; specName: string; mcqMax: number }>();
+  const getCandidateSpecEntries = (c: Candidate): { specId: number | null; specName: string; mcqMax: number; hasSplitMcq: boolean }[] => {
+    const byKey = new Map<string, { specId: number | null; specName: string; mcqMax: number; hasSplitMcq: boolean }>();
     const pushSpec = (specId?: number | null, rawName?: string | null) => {
       const cleanName = rawName ? canonicalSpecDisplay(rawName) : "";
       const key = cleanName ? canonicalSpecKey(cleanName) : (specId ? `id:${specId}` : "");
@@ -122,10 +124,12 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
         ?? (specId ? specialities.find((sp) => sp.id === specId) : undefined);
       const finalName = matchedSpec?.name ?? cleanName;
       const finalId = matchedSpec?.id ?? (specId || null);
+      const rubric = getSpecialityRubric(finalName);
       byKey.set(key, {
         specId: finalId,
         specName: finalName,
-        mcqMax: getSpecialityRubric(finalName).mcqMax,
+        mcqMax: rubric.mcqMax,
+        hasSplitMcq: rubric.hasSplitMcq,
       });
     };
     if (c.preferences && Array.isArray(c.preferences)) {
@@ -144,7 +148,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
       c.specializations.forEach((s) => s && pushSpec(null, s));
     }
     if (byKey.size === 0) {
-      return [{ specId: null, specName: "General", mcqMax: 40 }];
+      return [{ specId: null, specName: "General", mcqMax: 40, hasSplitMcq: false }];
     }
     return Array.from(byKey.values());
   };
@@ -209,11 +213,29 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
       }
       return next;
     });
+    setSplitMarks((prev) => {
+      const next = { ...prev };
+      for (const c of candidates) {
+        const entries = getCandidateSpecEntries(c);
+        for (const ent of entries) {
+          if (!ent.hasSplitMcq) continue;
+          const k = makeKey(c.id, ent.specId);
+          if (!dirty.has(k)) {
+            const parts = ent.specId != null ? c.mcqPartsBySpec?.[ent.specId] : undefined;
+            next[k] = {
+              common: parts?.commonScore != null ? String(parts.commonScore) : "",
+              specPart: parts?.specialityPartScore != null ? String(parts.specialityPartScore) : "",
+            };
+          }
+        }
+      }
+      return next;
+    });
   }, [candidates, canonicalSpecialities, dirty]);
 
   // Batch save mutation
   const batchSaveMutation = useMutation({
-    mutationFn: async (updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }>) => {
+    mutationFn: async (updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore?: number | null; commonScore?: number | null; specialityPartScore?: number | null }>) => {
       return api.post<{ success: boolean; updatedCount: number }>("/candidates/batch-mcq-marks", { updates });
     },
     onSuccess: (data, variables) => {
@@ -260,66 +282,109 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     });
   };
 
-  const getMaxForKey = (key: string): number => {
+  // Handle split MCQ change (Common /25 + Spec /15)
+  const handleSplitMarkChange = (key: string, field: "common" | "specPart", val: string) => {
+    setSplitMarks((prev) => {
+      const cur = prev[key] || { common: "", specPart: "" };
+      const updated = { ...cur, [field]: val };
+      const cNum = updated.common.trim() !== "" ? parseFloat(updated.common) : NaN;
+      const sNum = updated.specPart.trim() !== "" ? parseFloat(updated.specPart) : NaN;
+      if (updated.common.trim() === "" && updated.specPart.trim() === "") {
+        setMarks((m) => ({ ...m, [key]: "" }));
+      } else {
+        const sum = (isNaN(cNum) ? 0 : cNum) + (isNaN(sNum) ? 0 : sNum);
+        setMarks((m) => ({ ...m, [key]: String(Math.round(sum * 10) / 10) }));
+      }
+      return { ...prev, [key]: updated };
+    });
+    setDirty((prev) => new Set(prev).add(key));
+    setJustSaved((prev) => {
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  };
+
+  const getRubricForKey = (key: string) => {
     const { candidateId, specialityId } = parseKey(key);
     if (specialityId) {
       const sp = specialities.find((s) => s.id === specialityId);
-      if (sp) return getSpecialityRubric(sp.name).mcqMax;
+      if (sp) return getSpecialityRubric(sp.name);
     }
     const cand = candidates.find((c) => c.id === candidateId);
     if (cand) {
       const entries = getCandidateSpecEntries(cand);
-      if (entries.length === 1) return entries[0]!.mcqMax;
+      if (entries.length === 1) return getSpecialityRubric(entries[0]!.specName);
     }
-    return 40;
+    return getSpecialityRubric(null);
   };
 
-  // Save single mark cell
-  const handleSaveSingle = (key: string) => {
+  const buildUpdatePayloadForKey = (key: string): { ok: true; payload: { candidateId: number; specialityId?: number | null; mcqScore?: number | null; commonScore?: number | null; specialityPartScore?: number | null } } | { ok: false; error: string } => {
     const { candidateId, specialityId } = parseKey(key);
-    const maxAllowed = getMaxForKey(key);
+    const rubric = getRubricForKey(key);
+    if (rubric.hasSplitMcq) {
+      const sp = splitMarks[key] || { common: "", specPart: "" };
+      let cNum: number | null = null;
+      let pNum: number | null = null;
+      if (sp.common.trim() !== "") {
+        const parsed = parseFloat(sp.common);
+        if (isNaN(parsed) || parsed < 0 || parsed > 25) {
+          return { ok: false, error: "Common MCQ score must be between 0 and 25 marks." };
+        }
+        cNum = Math.round(parsed * 10) / 10;
+      }
+      if (sp.specPart.trim() !== "") {
+        const parsed = parseFloat(sp.specPart);
+        if (isNaN(parsed) || parsed < 0 || parsed > 15) {
+          return { ok: false, error: "Speciality MCQ score must be between 0 and 15 marks." };
+        }
+        pNum = Math.round(parsed * 10) / 10;
+      }
+      const total = cNum === null && pNum === null ? null : Math.round(((cNum ?? 0) + (pNum ?? 0)) * 10) / 10;
+      return { ok: true, payload: { candidateId, specialityId, mcqScore: total, commonScore: cNum, specialityPartScore: pNum } };
+    }
+
+    const maxAllowed = rubric.mcqMax;
     const rawVal = marks[key]?.trim() ?? "";
     let scoreNum: number | null = null;
     if (rawVal !== "") {
       const parsed = parseFloat(rawVal);
       if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
-        toast({
-          title: "Invalid Score",
-          description: `MCQ score must be between 0 and ${maxAllowed} marks (no negative marking).`,
-          variant: "destructive",
-        });
-        return;
+        return { ok: false, error: `MCQ score must be between 0 and ${maxAllowed} marks (no negative marking).` };
       }
       scoreNum = Math.round(parsed * 10) / 10;
     }
+    return { ok: true, payload: { candidateId, specialityId, mcqScore: scoreNum } };
+  };
 
-    batchSaveMutation.mutate([{ candidateId, specialityId, mcqScore: scoreNum }]);
+  // Save single mark cell
+  const handleSaveSingle = (key: string) => {
+    const built = buildUpdatePayloadForKey(key);
+    if (!built.ok) {
+      toast({ title: "Invalid Score", description: built.error, variant: "destructive" });
+      return;
+    }
+    batchSaveMutation.mutate([built.payload]);
   };
 
   // Save all dirty marks
   const handleSaveAll = () => {
     if (dirty.size === 0) return;
 
-    const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }> = [];
+    const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore?: number | null; commonScore?: number | null; specialityPartScore?: number | null }> = [];
     for (const k of Array.from(dirty)) {
-      const { candidateId, specialityId } = parseKey(k);
-      const maxAllowed = getMaxForKey(k);
-      const rawVal = marks[k]?.trim() ?? "";
-      if (rawVal === "") {
-        updates.push({ candidateId, specialityId, mcqScore: null });
-      } else {
-        const parsed = parseFloat(rawVal);
-        if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
-          const cand = candidates.find((c) => c.id === candidateId);
-          toast({
-            title: "Invalid Score Detected",
-            description: `Score for ${cand?.fullName || `Candidate #${candidateId}`} must be between 0 and ${maxAllowed} (no negative marking).`,
-            variant: "destructive",
-          });
-          return;
-        }
-        updates.push({ candidateId, specialityId, mcqScore: Math.round(parsed * 10) / 10 });
+      const built = buildUpdatePayloadForKey(k);
+      if (!built.ok) {
+        const { candidateId } = parseKey(k);
+        const cand = candidates.find((c) => c.id === candidateId);
+        toast({
+          title: "Invalid Score Detected",
+          description: `${cand?.fullName || `Candidate #${candidateId}`}: ${built.error}`,
+          variant: "destructive",
+        });
+        return;
       }
+      updates.push(built.payload);
     }
 
     if (updates.length > 0) {
@@ -730,9 +795,17 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     <th className="py-3 px-4 w-28">Roll No</th>
                     <th className="py-3 px-4">Candidate Name</th>
                     <th className="py-3 px-4">Applied Speciality</th>
-                    <th className="py-3 px-4 min-w-[210px] text-center">
-                      {activeRubric ? `MCQ Score (/${activeRubric.mcqMax})` : "MCQ Score (/25 or /40)"}
-                    </th>
+                    {activeRubric?.hasSplitMcq ? (
+                      <>
+                        <th className="py-3 px-3 w-36 text-center">Common (/25)</th>
+                        <th className="py-3 px-3 w-36 text-center">Spec (/15)</th>
+                        <th className="py-3 px-3 w-24 text-center">MCQ (/40)</th>
+                      </>
+                    ) : (
+                      <th className="py-3 px-4 min-w-[210px] text-center">
+                        {activeRubric ? `MCQ Score (/${activeRubric.mcqMax})` : "MCQ Score (Per Speciality)"}
+                      </th>
+                    )}
                     <th className="py-3 px-4 w-32 text-center">Status</th>
                     <th className="py-3 px-4 w-24 text-right">Action</th>
                   </tr>
@@ -740,7 +813,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                   {filteredList.map((c, idx) => {
                     const specEntries = activeSpecObj
-                      ? [{ specId: activeSpecObj.id, specName: activeSpecObj.name, mcqMax: activeRubric!.mcqMax }]
+                      ? [{ specId: activeSpecObj.id, specName: activeSpecObj.name, mcqMax: activeRubric!.mcqMax, hasSplitMcq: activeRubric!.hasSplitMcq }]
                       : getCandidateSpecEntries(c);
                     const rowKeys = specEntries.map((ent) => makeKey(c.id, ent.specId));
                     const isDirty = rowKeys.some((k) => dirty.has(k));
@@ -756,29 +829,26 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     const specs = getCandidateSpecs(c);
 
                     const saveCandidateDirtyKeys = () => {
-                      const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }> = [];
+                      const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore?: number | null; commonScore?: number | null; specialityPartScore?: number | null }> = [];
                       for (const k of rowKeys) {
                         if (!dirty.has(k)) continue;
-                        const { specialityId } = parseKey(k);
-                        const maxAllowed = getMaxForKey(k);
-                        const rawVal = marks[k]?.trim() ?? "";
-                        if (rawVal === "") {
-                          updates.push({ candidateId: c.id, specialityId, mcqScore: null });
-                        } else {
-                          const parsed = parseFloat(rawVal);
-                          if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
-                            toast({
-                              title: "Invalid Score",
-                              description: `Score must be between 0 and ${maxAllowed}.`,
-                              variant: "destructive",
-                            });
-                            return;
-                          }
-                          updates.push({ candidateId: c.id, specialityId, mcqScore: Math.round(parsed * 10) / 10 });
+                        const built = buildUpdatePayloadForKey(k);
+                        if (!built.ok) {
+                          toast({ title: "Invalid Score", description: built.error, variant: "destructive" });
+                          return;
                         }
+                        updates.push(built.payload);
                       }
                       if (updates.length > 0) batchSaveMutation.mutate(updates);
                     };
+
+                    const singleSplitEnt = activeRubric?.hasSplitMcq ? specEntries[0]! : null;
+                    const singleSplitKey = singleSplitEnt ? makeKey(c.id, singleSplitEnt.specId) : "";
+                    const singleSplitVal = singleSplitKey ? (splitMarks[singleSplitKey] || { common: "", specPart: "" }) : { common: "", specPart: "" };
+                    const splitCommonNum = singleSplitVal.common.trim() !== "" ? parseFloat(singleSplitVal.common) : null;
+                    const splitPartNum = singleSplitVal.specPart.trim() !== "" ? parseFloat(singleSplitVal.specPart) : null;
+                    const splitCommonOut = splitCommonNum !== null && (isNaN(splitCommonNum) || splitCommonNum < 0 || splitCommonNum > 25);
+                    const splitPartOut = splitPartNum !== null && (isNaN(splitPartNum) || splitPartNum < 0 || splitPartNum > 15);
 
                     return (
                       <tr
@@ -834,6 +904,64 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                         </td>
 
                         {/* Editable Per-Speciality MCQ Score Input(s) */}
+                        {activeRubric?.hasSplitMcq && singleSplitEnt ? (
+                          c.isAbsent ? (
+                            <td colSpan={3} className="py-2.5 px-4">
+                              <div className="text-center text-[11px] font-black uppercase tracking-wider text-rose-600 bg-rose-50 border border-rose-200 rounded-xl py-2.5 px-3">
+                                Marked Absent
+                              </div>
+                            </td>
+                          ) : (
+                            <>
+                              <td className="py-2.5 px-3">
+                                <div className="relative w-28 mx-auto">
+                                  <Input
+                                    ref={(el) => { inputRefs.current[singleSplitKey] = el; }}
+                                    type="number"
+                                    inputMode="decimal"
+                                    min={0}
+                                    max={25}
+                                    step={0.5}
+                                    placeholder="0 - 25"
+                                    value={singleSplitVal.common}
+                                    onChange={(e) => handleSplitMarkChange(singleSplitKey, "common", e.target.value)}
+                                    onKeyDown={(e) => handleKeyDown(e, idx, singleSplitKey)}
+                                    onBlur={() => { if (dirty.has(singleSplitKey)) handleSaveSingle(singleSplitKey); }}
+                                    className={`h-10 pr-9 text-center font-mono font-black text-sm rounded-xl shadow-inner ${
+                                      splitCommonOut ? "border-red-400 bg-red-50 text-red-700" : dirty.has(singleSplitKey) ? "border-amber-400 bg-amber-50/80 text-amber-900" : "border-slate-200 bg-white text-slate-800"
+                                    }`}
+                                  />
+                                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">/25</span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="relative w-28 mx-auto">
+                                  <Input
+                                    type="number"
+                                    inputMode="decimal"
+                                    min={0}
+                                    max={15}
+                                    step={0.5}
+                                    placeholder="0 - 15"
+                                    value={singleSplitVal.specPart}
+                                    onChange={(e) => handleSplitMarkChange(singleSplitKey, "specPart", e.target.value)}
+                                    onKeyDown={(e) => handleKeyDown(e, idx, singleSplitKey)}
+                                    onBlur={() => { if (dirty.has(singleSplitKey)) handleSaveSingle(singleSplitKey); }}
+                                    className={`h-10 pr-9 text-center font-mono font-black text-sm rounded-xl shadow-inner ${
+                                      splitPartOut ? "border-red-400 bg-red-50 text-red-700" : dirty.has(singleSplitKey) ? "border-amber-400 bg-amber-50/80 text-amber-900" : "border-slate-200 bg-white text-slate-800"
+                                    }`}
+                                  />
+                                  <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">/15</span>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <Badge className="bg-slate-900 text-white font-mono font-black text-xs px-2.5 py-1">
+                                  {marks[singleSplitKey] ? `${marks[singleSplitKey]} / 40` : "— / 40"}
+                                </Badge>
+                              </td>
+                            </>
+                          )
+                        ) : (
                         <td className="py-2.5 px-4">
                           {c.isAbsent ? (
                             <div className="text-center text-[11px] font-black uppercase tracking-wider text-rose-600 bg-rose-50 border border-rose-200 rounded-xl py-2.5 px-3">
@@ -843,6 +971,57 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                           <div className="flex flex-col items-center gap-1.5">
                             {specEntries.map((ent, eIdx) => {
                               const cellKey = makeKey(c.id, ent.specId);
+                              if (ent.hasSplitMcq) {
+                                const sp = splitMarks[cellKey] || { common: "", specPart: "" };
+                                const cOut = sp.common.trim() !== "" && (isNaN(parseFloat(sp.common)) || parseFloat(sp.common) < 0 || parseFloat(sp.common) > 25);
+                                const pOut = sp.specPart.trim() !== "" && (isNaN(parseFloat(sp.specPart)) || parseFloat(sp.specPart) < 0 || parseFloat(sp.specPart) > 15);
+                                return (
+                                  <div key={cellKey} className="flex items-center justify-center gap-1.5 flex-wrap">
+                                    {specEntries.length > 1 && !activeSpecObj && (
+                                      <span className="text-[10px] font-black text-slate-600 w-24 truncate text-right" title={ent.specName}>
+                                        {ent.specName}:
+                                      </span>
+                                    )}
+                                    <div className="relative w-20">
+                                      <Input
+                                        ref={(el) => { if (eIdx === 0) inputRefs.current[cellKey] = el; }}
+                                        type="number"
+                                        inputMode="decimal"
+                                        min={0}
+                                        max={25}
+                                        step={0.5}
+                                        placeholder="0-25"
+                                        value={sp.common}
+                                        onChange={(e) => handleSplitMarkChange(cellKey, "common", e.target.value)}
+                                        onKeyDown={(e) => handleKeyDown(e, idx, cellKey)}
+                                        onBlur={() => { if (dirty.has(cellKey)) handleSaveSingle(cellKey); }}
+                                        className={`h-9 pr-7 text-center font-mono font-black text-xs rounded-lg ${cOut ? "border-red-400 bg-red-50 text-red-700" : "border-slate-200 bg-white"}`}
+                                      />
+                                      <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400 pointer-events-none">/25</span>
+                                    </div>
+                                    <span className="text-slate-400 font-bold text-xs">+</span>
+                                    <div className="relative w-20">
+                                      <Input
+                                        type="number"
+                                        inputMode="decimal"
+                                        min={0}
+                                        max={15}
+                                        step={0.5}
+                                        placeholder="0-15"
+                                        value={sp.specPart}
+                                        onChange={(e) => handleSplitMarkChange(cellKey, "specPart", e.target.value)}
+                                        onKeyDown={(e) => handleKeyDown(e, idx, cellKey)}
+                                        onBlur={() => { if (dirty.has(cellKey)) handleSaveSingle(cellKey); }}
+                                        className={`h-9 pr-7 text-center font-mono font-black text-xs rounded-lg ${pOut ? "border-red-400 bg-red-50 text-red-700" : "border-slate-200 bg-white"}`}
+                                      />
+                                      <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400 pointer-events-none">/15</span>
+                                    </div>
+                                    <span className="text-[10px] font-mono font-bold text-slate-600">
+                                      ={marks[cellKey] || "0"}
+                                    </span>
+                                  </div>
+                                );
+                              }
                               const cellVal = marks[cellKey] ?? "";
                               const cellDirty = dirty.has(cellKey);
                               const cellValid = cellVal !== "" && !isNaN(parseFloat(cellVal));
@@ -899,6 +1078,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                           </div>
                           )}
                         </td>
+                        )}
 
                         {/* Status Indicator */}
                         <td className="py-3 px-4 text-center">

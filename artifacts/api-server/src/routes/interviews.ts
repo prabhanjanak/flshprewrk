@@ -220,14 +220,22 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     `),
     db.select().from(candidateMcqScoresTable),
   ]);
-  const specMcqMap = new Map<string, number>();
+  const specMcqMap = new Map<string, { score: number; commonScore: number | null; specialityPartScore: number | null }>();
   const candMcqBySpecMap = new Map<number, Record<number, number>>();
+  const candMcqPartsBySpecMap = new Map<number, Record<number, { commonScore: number | null; specialityPartScore: number | null; score: number }>>();
   for (const row of allSpecMcqRows) {
     const val = Number(row.score);
     if (!isNaN(val)) {
-      specMcqMap.set(`${row.candidateId}:${row.specialityId}`, val);
+      const partObj = {
+        score: val,
+        commonScore: row.commonScore != null ? Number(row.commonScore) : null,
+        specialityPartScore: row.specialityPartScore != null ? Number(row.specialityPartScore) : null,
+      };
+      specMcqMap.set(`${row.candidateId}:${row.specialityId}`, partObj);
       if (!candMcqBySpecMap.has(row.candidateId)) candMcqBySpecMap.set(row.candidateId, {});
       candMcqBySpecMap.get(row.candidateId)![row.specialityId] = val;
+      if (!candMcqPartsBySpecMap.has(row.candidateId)) candMcqPartsBySpecMap.set(row.candidateId, {});
+      candMcqPartsBySpecMap.get(row.candidateId)![row.specialityId] = partObj;
     }
   }
   const mcqAttemptMap = new Map<number, number>();
@@ -333,7 +341,7 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
     const rawMcq = q["mcq_score"] != null && q["mcq_score"] !== "" ? Number(q["mcq_score"]) : null;
     const perSpecMcq = specialityId ? specMcqMap.get(`${candidateId}:${specialityId}`) : undefined;
     const mcqScore = perSpecMcq !== undefined
-      ? perSpecMcq
+      ? perSpecMcq.score
       : (rawMcq != null && !isNaN(rawMcq)
         ? rawMcq
         : (mcqAttemptMap.get(candidateId) ?? batchMcqMap.get(candidateId) ?? null));
@@ -346,7 +354,11 @@ router.get("/interviews/assignments", requireAuth, requireRole("doctor", "super_
       candidateCode: String(q["candidate_code"] ?? ""),
       isAbsent: Boolean(q["is_absent"]),
       mcqScore,
+      mcqCommonScore: perSpecMcq?.commonScore ?? null,
+      mcqSpecPartScore: perSpecMcq?.specialityPartScore ?? null,
+      hasSplitMcq: panelRubric.hasSplitMcq,
       mcqScoresBySpec: candMcqBySpecMap.get(candidateId) ?? {},
+      mcqPartsBySpec: candMcqPartsBySpecMap.get(candidateId) ?? {},
       mcqMax: panelRubric.mcqMax,
       vivaMax: activePanel?.is_mind_matter ? 10 : panelRubric.vivaMax,
       totalMax: FELLOWSHIP_TOTAL_MAX,
@@ -1030,9 +1042,13 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
     const allExams = await db.select().from(examsTable);
     const allOverrides = await db.select().from(vivaScoreOverridesTable);
     const allMcqScores = await db.select().from(candidateMcqScoresTable);
-    const specMcqScoreMap = new Map<string, number>();
+    const specMcqScoreMap = new Map<string, { score: number; commonScore: number | null; specialityPartScore: number | null }>();
     for (const r of allMcqScores) {
-      specMcqScoreMap.set(`${r.candidateId}:${r.specialityId}`, Number(r.score));
+      specMcqScoreMap.set(`${r.candidateId}:${r.specialityId}`, {
+        score: Number(r.score),
+        commonScore: r.commonScore != null ? Number(r.commonScore) : null,
+        specialityPartScore: r.specialityPartScore != null ? Number(r.specialityPartScore) : null,
+      });
     }
     const examsMap = new Map(allExams.map((e) => [e.id, e]));
     const panelQuery = await db.execute(sql`
@@ -1124,7 +1140,9 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
       for (const spec of candidateSpecs) {
         const rubric = getSpecialityRubric(spec.name);
         const perSpecMcq = spec.id ? specMcqScoreMap.get(`${c.id}:${spec.id}`) : undefined;
-        const mcqScore = perSpecMcq !== undefined ? perSpecMcq : fallbackMcqScore;
+        const mcqScore = perSpecMcq !== undefined ? perSpecMcq.score : fallbackMcqScore;
+        const mcqCommon = perSpecMcq?.commonScore ?? (rubric.mcqMax === 25 ? mcqScore : null);
+        const mcqSpecPart = perSpecMcq?.specialityPartScore ?? null;
         // Strict specialityId matching: never leak Viva scores from another speciality when spec.id is null
         const vivaScores = spec.id
           ? allCandScores.filter(s => !isMindMatterScore(s) && s.specialityId === spec.id)
@@ -1172,6 +1190,8 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
           "Phone": c.phone || "—",
           "Specialty": spec.name,
           "Preference #": prefForSpec?.preferenceOrder ?? "—",
+          "Common MCQ (/25)": c.isAbsent ? "ABSENT" : (mcqCommon != null ? Number(mcqCommon.toFixed(1)) : "—"),
+          "Spec MCQ (/15)": c.isAbsent ? "ABSENT" : (rubric.hasSplitMcq ? (mcqSpecPart != null ? Number(mcqSpecPart.toFixed(1)) : "—") : "—"),
           "MCQ Score": c.isAbsent ? "ABSENT" : (mcqScore != null ? Number(mcqScore.toFixed(1)) : "—"),
           "MCQ Max": rubric.mcqMax,
           "Doctor Viva": c.isAbsent ? "ABSENT" : (consensusViva != null ? Number(consensusViva.toFixed(1)) : "Pending"),
@@ -1214,33 +1234,48 @@ router.get("/interviews/scores/export", requireAuth, requireRole("super_admin", 
       }
     }
 
-    const finalRows = rawRows.map(row => ({
-      "Candidate Name": row["Candidate Name"],
-      "Candidate Code": row["Candidate Code"],
-      "Email": row["Email"],
-      "Phone": row["Phone"],
-      "Specialty": row["Specialty"],
-      "Preference #": row["Preference #"],
-      "MCQ Score": row["MCQ Score"],
-      "MCQ Max": row["MCQ Max"],
-      "Doctor Viva": row["Doctor Viva"],
-      "Viva Max": row["Viva Max"],
-      "Mind Matter (/10)": row["Mind Matter (/10)"],
-      "Total (/110)": row["Total (/110)"] !== null ? Number(row["Total (/110)"].toFixed(2)) : "—",
-      "Rank": row["Rank"],
-      "Status": row["Status"],
-      "Panel": row["Panel"],
-      "Speciality Panel Doctor": row["Speciality Panel Doctor"],
-      "Mind Matter Evaluator": row["Mind Matter Evaluator"]
-    }));
+    const activeSpecObj = specId !== undefined ? allSpecs.find(s => s.id === specId) : undefined;
+    const activeRubric = activeSpecObj ? getSpecialityRubric(activeSpecObj.name) : null;
+
+    const finalRows = rawRows.map(row => {
+      const base: Record<string, any> = {
+        "Candidate Name": row["Candidate Name"],
+        "Candidate Code": row["Candidate Code"],
+        "Email": row["Email"],
+        "Phone": row["Phone"],
+        "Specialty": row["Specialty"],
+        "Preference #": row["Preference #"],
+      };
+      if (activeRubric?.hasSplitMcq) {
+        base["Common MCQ (/25)"] = row["Common MCQ (/25)"];
+        base["Spec MCQ (/15)"] = row["Spec MCQ (/15)"];
+        base["Doctor Viva (/60)"] = row["Doctor Viva"];
+      } else if (activeRubric) {
+        base[`MCQ (/${activeRubric.mcqMax})`] = row["MCQ Score"];
+        base[`Doctor Viva (/${activeRubric.vivaMax})`] = row["Doctor Viva"];
+      } else {
+        base["Common MCQ (/25)"] = row["Common MCQ (/25)"];
+        base["Spec MCQ (/15)"] = row["Spec MCQ (/15)"];
+        base["MCQ Score"] = row["MCQ Score"];
+        base["MCQ Max"] = row["MCQ Max"];
+        base["Doctor Viva"] = row["Doctor Viva"];
+        base["Viva Max"] = row["Viva Max"];
+      }
+      base["Mind Matter (/10)"] = row["Mind Matter (/10)"];
+      base["Total (/110)"] = row["Total (/110)"] !== null ? Number(row["Total (/110)"].toFixed(2)) : "—";
+      base["Rank"] = row["Rank"];
+      base["Status"] = row["Status"];
+      base["Panel"] = row["Panel"];
+      base["Speciality Panel Doctor"] = row["Speciality Panel Doctor"];
+      base["Mind Matter Evaluator"] = row["Mind Matter Evaluator"];
+      return base;
+    });
 
     const wb = XLSX.utils.book_new();
-    const sheetTitle = specId !== undefined
-      ? (allSpecs.find(s => s.id === specId)?.name || "Specialized")
-      : "Central Marksheet";
-    const exportHeaders = [
+    const sheetTitle = activeSpecObj?.name || "Central Marksheet";
+    const exportHeaders = finalRows[0] ? Object.keys(finalRows[0]) : [
       "Candidate Name", "Candidate Code", "Email", "Phone", "Specialty", "Preference #",
-      "MCQ Score", "MCQ Max", "Doctor Viva", "Viva Max", "Mind Matter (/10)", "Total (/110)",
+      "Common MCQ (/25)", "Spec MCQ (/15)", "MCQ Score", "MCQ Max", "Doctor Viva", "Viva Max", "Mind Matter (/10)", "Total (/110)",
       "Rank", "Status", "Panel", "Speciality Panel Doctor", "Mind Matter Evaluator"
     ];
     const ws = finalRows.length > 0
@@ -1271,9 +1306,13 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
     const allExams = await db.select().from(examsTable);
     const allOverrides = await db.select().from(vivaScoreOverridesTable);
     const allMcqScores = await db.select().from(candidateMcqScoresTable);
-    const specMcqScoreMap = new Map<string, number>();
+    const specMcqScoreMap = new Map<string, { score: number; commonScore: number | null; specialityPartScore: number | null }>();
     for (const r of allMcqScores) {
-      specMcqScoreMap.set(`${r.candidateId}:${r.specialityId}`, Number(r.score));
+      specMcqScoreMap.set(`${r.candidateId}:${r.specialityId}`, {
+        score: Number(r.score),
+        commonScore: r.commonScore != null ? Number(r.commonScore) : null,
+        specialityPartScore: r.specialityPartScore != null ? Number(r.specialityPartScore) : null,
+      });
     }
     const examsMap = new Map(allExams.map((e) => [e.id, e]));
 
@@ -1307,7 +1346,7 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
     const getMcqScore = (c: typeof candidates[0], specId?: number): number | null => {
       if (specId) {
         const perSpec = specMcqScoreMap.get(`${c.id}:${specId}`);
-        if (perSpec !== undefined) return perSpec;
+        if (perSpec !== undefined) return perSpec.score;
       }
       if (c.mcqScore != null && c.mcqScore !== "") return Number(c.mcqScore);
       const mcqAtts = allAttempts.filter(a => a.candidateId === c.id && a.submittedAt != null && examsMap.get(a.examId)?.kind === "mcq" && a.score != null);
@@ -1384,6 +1423,7 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
 
       for (const c of specCandidates) {
         const mcq = getMcqScore(c, spec.id);
+        const perSpecMcq = specMcqScoreMap.get(`${c.id}:${spec.id}`);
         const mm = getMindMatterScore(c);
         const viva = getSpecViva(c.id, spec.id);
         const latestVivaRow = allScores
@@ -1396,6 +1436,12 @@ router.get("/interviews/scores/specialty-export", requireAuth, requireRole("supe
           "Specialty": spec.name,
           "Candidate Name": c.fullName,
           "Candidate Code": c.candidateCode,
+          "Common MCQ (/25)": rubric.hasSplitMcq
+            ? (perSpecMcq?.commonScore != null ? Number(perSpecMcq.commonScore.toFixed(1)) : "—")
+            : (rubric.mcqMax === 25 && mcq != null ? Number(mcq.toFixed(1)) : "—"),
+          "Spec MCQ (/15)": rubric.hasSplitMcq
+            ? (perSpecMcq?.specialityPartScore != null ? Number(perSpecMcq.specialityPartScore.toFixed(1)) : "—")
+            : "—",
           "MCQ Score": mcq != null ? Number(mcq.toFixed(1)) : "—",
           "MCQ Max": rubric.mcqMax,
           "Doctor Viva": viva != null ? Number(viva.toFixed(1)) : "Pending",

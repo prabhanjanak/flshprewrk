@@ -682,6 +682,8 @@ async function createAllTables(): Promise<void> {
       candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
       speciality_id INTEGER NOT NULL REFERENCES specialities(id) ON DELETE CASCADE,
       score REAL NOT NULL,
+      common_score REAL,
+      speciality_part_score REAL,
       max_score INTEGER NOT NULL DEFAULT 40,
       entered_by INTEGER REFERENCES users(id),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -825,6 +827,10 @@ async function synchronizeColumns(): Promise<void> {
 
     // units
     "ALTER TABLE units ADD COLUMN IF NOT EXISTS is_mock BOOLEAN NOT NULL DEFAULT FALSE",
+
+    // candidate_mcq_scores split parts (25 Common + 15 Speciality)
+    "ALTER TABLE candidate_mcq_scores ADD COLUMN IF NOT EXISTS common_score REAL",
+    "ALTER TABLE candidate_mcq_scores ADD COLUMN IF NOT EXISTS speciality_part_score REAL",
   ];
 
   for (const query of columnMigrations) {
