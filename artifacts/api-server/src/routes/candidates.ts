@@ -1480,6 +1480,20 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
         const candPrefs = await db.select().from(candidatePreferencesTable)
           .where(eq(candidatePreferencesTable.candidateId, id))
           .orderBy(candidatePreferencesTable.preferenceOrder);
+        // Preserve existing legacy mcq_score onto any other applied specialities before syncing primary column
+        if (candBefore.mcqScore != null && candBefore.mcqScore.trim() !== "") {
+          const priorNum = Number(candBefore.mcqScore);
+          if (!isNaN(priorNum)) {
+            for (const cp of candPrefs) {
+              if (cp.specialityId === specialityId) continue;
+              await db.execute(sql`
+                INSERT INTO candidate_mcq_scores (candidate_id, speciality_id, score, max_score, entered_by, updated_at)
+                VALUES (${id}, ${cp.specialityId}, ${priorNum}, 40, ${req.user!.userId}, NOW())
+                ON CONFLICT (candidate_id, speciality_id) DO NOTHING
+              `);
+            }
+          }
+        }
         if (candPrefs.length <= 1 || candPrefs[0]?.specialityId === specialityId) {
           update["mcqScore"] = effectiveMcq !== null ? String(effectiveMcq) : null;
         }
@@ -1781,6 +1795,20 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
             `);
           }
           const candPrefs = (prefsByCand.get(item.candidateId) || []).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
+          // Preserve prior legacy candidates.mcq_score on sibling specialities before updating primary column
+          if (cand.mcqScore != null && cand.mcqScore.trim() !== "") {
+            const priorNum = Number(cand.mcqScore);
+            if (!isNaN(priorNum)) {
+              for (const cp of candPrefs) {
+                if (cp.specialityId === specId) continue;
+                await db.execute(sql`
+                  INSERT INTO candidate_mcq_scores (candidate_id, speciality_id, score, max_score, entered_by, updated_at)
+                  VALUES (${item.candidateId}, ${cp.specialityId}, ${priorNum}, 40, ${userId}, NOW())
+                  ON CONFLICT (candidate_id, speciality_id) DO NOTHING
+                `);
+              }
+            }
+          }
           if (candPrefs.length <= 1 || candPrefs[0]?.specialityId === specId) {
             await db.update(candidatesTable)
               .set({ mcqScore: newScoreStr, updatedAt: now })

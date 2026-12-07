@@ -2059,6 +2059,36 @@ async function seedOfficialStationsAndLogins(programId: number): Promise<void> {
   }
 
   logger.info(`[DB-BOOTSTRAP] ✅ Seeded ${OFFICIAL_STATIONS.length} Official Stations & Station Logins.`);
+
+  // Preserve any existing legacy MCQ scores (candidates.mcq_score) into per-speciality candidate_mcq_scores
+  // ONLY for candidates that do not yet have any per-speciality MCQ rows — strictly non-destructive!
+  await db.execute(sql`
+    INSERT INTO candidate_mcq_scores (candidate_id, speciality_id, score, max_score, updated_at)
+    SELECT DISTINCT
+      c.id,
+      sp_rel.speciality_id,
+      CAST(TRIM(c.mcq_score) AS REAL),
+      CASE
+        WHEN LOWER(s.name) LIKE '%iol%' OR LOWER(s.name) LIKE '%phaco%' THEN 25
+        ELSE 40
+      END,
+      NOW()
+    FROM candidates c
+    JOIN (
+      SELECT candidate_id, speciality_id FROM candidate_preferences
+      UNION
+      SELECT candidate_id, speciality_id FROM applications
+    ) sp_rel ON sp_rel.candidate_id = c.id
+    JOIN specialities s ON s.id = sp_rel.speciality_id
+    WHERE c.mcq_score IS NOT NULL
+      AND TRIM(c.mcq_score) ~ '^[0-9]+(\.[0-9]+)?$'
+      AND NOT EXISTS (
+        SELECT 1 FROM candidate_mcq_scores cms WHERE cms.candidate_id = c.id
+      )
+    ON CONFLICT (candidate_id, speciality_id) DO NOTHING
+  `).catch((err) => {
+    logger.warn({ err }, "[DB-BOOTSTRAP] Non-fatal notice during legacy MCQ backfill");
+  });
 }
 
 /**

@@ -207,7 +207,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
             const perSpecVal = ent.specId != null ? c.mcqScoresBySpec?.[ent.specId] : undefined;
             next[k] = perSpecVal !== undefined && perSpecVal !== null
               ? String(perSpecVal)
-              : (entries.length <= 1 ? fallback : "");
+              : fallback;
           }
         }
       }
