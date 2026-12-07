@@ -25,6 +25,7 @@ import {
   Heart, HeartPulse, Activity, Grid3x3
 } from "lucide-react";
 import { SeatMatrixModal } from "./SeatMatrixModal";
+import { getSpecialityRubric } from "../lib/rubrics";
 
 interface AppliedSpeciality {
   specialityId: number;
@@ -34,6 +35,9 @@ interface AppliedSpeciality {
   score?: number | null;
   remarks?: string | null;
   submittedAt?: string | null;
+  mcqScore?: number | null;
+  mcqMax?: number;
+  vivaMax?: number;
 }
 
 interface CandidateExamDialogProps {
@@ -451,9 +455,19 @@ export function CandidateExamDialog({
                     {candidate.unitName}
                   </Badge>
                 )}
-                <Badge className="bg-sky-500/25 text-sky-200 border border-sky-400/40 font-mono text-xs font-black px-2.5 py-0.5">
-                  MCQ: {candidate?.mcqScore !== null && candidate?.mcqScore !== undefined ? `${candidate.mcqScore} / 40` : "—"}
-                </Badge>
+                {(() => {
+                  const activeHeaderSpec = appliedList.find((s) =>
+                    (panelSpecialityId && s.specialityId === panelSpecialityId) ||
+                    (panelSpecialityName && canonicalSpecKey(s.specialityName) === canonicalSpecKey(panelSpecialityName))
+                  ) ?? appliedList[0];
+                  const headerRubric = getSpecialityRubric(panelSpecialityName || activeHeaderSpec?.specialityName || candidate?.specializations?.[0]);
+                  const specMcq = activeHeaderSpec?.mcqScore ?? candidate?.mcqScore;
+                  return (
+                    <Badge className="bg-sky-500/25 text-sky-200 border border-sky-400/40 font-mono text-xs font-black px-2.5 py-0.5">
+                      MCQ: {specMcq !== null && specMcq !== undefined ? `${specMcq} / ${headerRubric.mcqMax}` : "—"}
+                    </Badge>
+                  );
+                })()}
               </div>
               <p className="text-xs text-slate-300 font-medium mt-0.5 flex items-center gap-3">
                 <span>{candidate?.email}</span>
@@ -1419,28 +1433,38 @@ export function CandidateExamDialog({
                   </div>
                 )}
                 {/* Written MCQ Entrance Score (Read-Only Reference for Interviewing Panel) */}
-                <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-sky-50 border border-sky-200 shadow-2xs">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-xl bg-sky-600 text-white shadow-2xs">
-                      <BookOpen className="h-4 w-4" />
+                {(() => {
+                  const activeCardSpec = appliedList.find((s) =>
+                    (panelSpecialityId && s.specialityId === panelSpecialityId) ||
+                    (panelSpecialityName && canonicalSpecKey(s.specialityName) === canonicalSpecKey(panelSpecialityName))
+                  ) ?? appliedList[0];
+                  const cardRubric = getSpecialityRubric(panelSpecialityName || activeCardSpec?.specialityName || candidate?.specializations?.[0]);
+                  const cardMcq = activeCardSpec?.mcqScore ?? candidate?.mcqScore;
+                  return (
+                    <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-sky-50 border border-sky-200 shadow-2xs">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 rounded-xl bg-sky-600 text-white shadow-2xs">
+                          <BookOpen className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-black uppercase tracking-wider text-sky-900">
+                            Written MCQ Entrance Score{activeCardSpec ? ` (${activeCardSpec.specialityName})` : ""}
+                          </p>
+                          <p className="text-[11px] font-medium text-sky-700">
+                            {cardRubric.mcqNote} (out of {cardRubric.mcqMax})
+                          </p>
+                        </div>
+                      </div>
+                      <Badge className={
+                        cardMcq !== null && cardMcq !== undefined
+                          ? "bg-sky-700 text-white font-mono text-sm font-black px-3.5 py-1 shadow-xs"
+                          : "bg-white text-slate-500 border border-slate-300 font-mono text-xs font-bold px-3 py-1"
+                      }>
+                        {cardMcq !== null && cardMcq !== undefined ? `${cardMcq} / ${cardRubric.mcqMax}` : "Not Entered"}
+                      </Badge>
                     </div>
-                    <div>
-                      <p className="text-[10px] font-black uppercase tracking-wider text-sky-900">
-                        Written MCQ Entrance Score
-                      </p>
-                      <p className="text-[11px] font-medium text-sky-700">
-                        Candidate&rsquo;s pre-interview MCQ performance (out of 40)
-                      </p>
-                    </div>
-                  </div>
-                  <Badge className={
-                    candidate?.mcqScore !== null && candidate?.mcqScore !== undefined
-                      ? "bg-sky-700 text-white font-mono text-sm font-black px-3.5 py-1 shadow-xs"
-                      : "bg-white text-slate-500 border border-slate-300 font-mono text-xs font-bold px-3 py-1"
-                  }>
-                    {candidate?.mcqScore !== null && candidate?.mcqScore !== undefined ? `${candidate.mcqScore} / 40` : "Not Entered"}
-                  </Badge>
-                </div>
+                  );
+                })()}
 
                 {/* ════════════════════════════════════════════════════════════════
                     MODE A: MIND MATTER PANEL (MAX 10 MARKS)
@@ -1742,7 +1766,7 @@ export function CandidateExamDialog({
                             Specialization Interview Assessment
                           </h4>
                           <span className="text-[10px] text-slate-500 font-semibold block mt-0.5">
-                            Consensus panel marks (Max 50) · 1 doctor enters for panel (no averaging)
+                            Consensus panel marks (Max {getSpecialityRubric(panelSpecialityName || appliedList[0]?.specialityName).vivaMax} Marks) · 1 doctor enters for panel
                           </span>
                         </div>
                         <span className="text-[10px] font-bold text-slate-400">
@@ -1757,6 +1781,11 @@ export function CandidateExamDialog({
                       ) : (
                         appliedList.map((spec, idx) => {
                           const current = specialityMarks[spec.specialityId] || { score: "", remarks: "" };
+                          const specRubric = getSpecialityRubric(spec.specialityName);
+                          const specVivaMax = specRubric.vivaMax;
+                          const vivaPresets = specVivaMax >= 75
+                            ? [45, 50, 55, 60, 65, 70, 72, 75]
+                            : [35, 40, 45, 48, 50, 54, 57, 60];
                           const isAssignedSpec = Boolean(
                             (panelSpecialityId && spec.specialityId === panelSpecialityId) ||
                             (panelSpecialityName && canonicalSpecKey(spec.specialityName) === canonicalSpecKey(panelSpecialityName))
@@ -1781,7 +1810,7 @@ export function CandidateExamDialog({
                                   </div>
                                 </div>
                                 <Badge variant="outline" className="text-[10px] font-bold border-slate-300 text-slate-600 bg-white shrink-0">
-                                  {current.score !== "" ? `Viva: ${current.score}/50` : "Separate Panel"}
+                                  {current.score !== "" ? `Viva: ${current.score}/${specVivaMax}` : "Separate Panel"}
                                 </Badge>
                               </div>
                             );
@@ -1815,14 +1844,14 @@ export function CandidateExamDialog({
                                 </Badge>
                               </div>
 
-                              {/* Specialty Interview Marks Input (Max 50) */}
+                              {/* Specialty Interview Marks Input (60 or 75 max depending on speciality) */}
                               <div className="space-y-3 pt-2 border-t border-slate-200/80">
                                 <div className="flex items-center justify-between">
                                   <Label className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                                    Specialty Viva Score (Max 50 Marks)
+                                    Specialty Viva Score (Max {specVivaMax} Marks)
                                   </Label>
                                   <span className="text-xs font-black text-indigo-700">
-                                    / 50 Marks
+                                    / {specVivaMax} Marks
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1836,7 +1865,7 @@ export function CandidateExamDialog({
                                             ...prev,
                                             [spec.specialityId]: {
                                               ...prev[spec.specialityId],
-                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -1, 50),
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -1, specVivaMax),
                                               remarks: prev[spec.specialityId]?.remarks || "",
                                             },
                                           }));
@@ -1853,7 +1882,7 @@ export function CandidateExamDialog({
                                             ...prev,
                                             [spec.specialityId]: {
                                               ...prev[spec.specialityId],
-                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -0.5, 50),
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", -0.5, specVivaMax),
                                               remarks: prev[spec.specialityId]?.remarks || "",
                                             },
                                           }));
@@ -1868,9 +1897,9 @@ export function CandidateExamDialog({
                                     type="number"
                                     inputMode="decimal"
                                     min="0"
-                                    max="50"
+                                    max={specVivaMax}
                                     step="0.5"
-                                    placeholder="0–50"
+                                    placeholder={`0–${specVivaMax}`}
                                     value={current.score}
                                     onChange={(e) => {
                                       const val = e.target.value;
@@ -1892,7 +1921,7 @@ export function CandidateExamDialog({
                                             ...prev,
                                             [spec.specialityId]: {
                                               ...prev[spec.specialityId],
-                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 0.5, 50),
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 0.5, specVivaMax),
                                               remarks: prev[spec.specialityId]?.remarks || "",
                                             },
                                           }));
@@ -1909,7 +1938,7 @@ export function CandidateExamDialog({
                                             ...prev,
                                             [spec.specialityId]: {
                                               ...prev[spec.specialityId],
-                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 1, 50),
+                                              score: adjustNumericMark(prev[spec.specialityId]?.score || "", 1, specVivaMax),
                                               remarks: prev[spec.specialityId]?.remarks || "",
                                             },
                                           }));
@@ -1925,7 +1954,7 @@ export function CandidateExamDialog({
                                 {/* Quick Score Chips */}
                                 {marksEntryEnabled && (
                                   <div className="grid grid-cols-4 gap-2 pt-1">
-                                    {[30, 35, 38, 40, 42, 45, 48, 50].map((preset) => (
+                                    {vivaPresets.map((preset) => (
                                       <button
                                         key={preset}
                                         type="button"

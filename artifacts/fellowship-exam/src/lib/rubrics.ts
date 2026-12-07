@@ -1,0 +1,65 @@
+export interface SpecialityRubric {
+  key: string;
+  mcqMax: number;
+  vivaMax: number;
+  mindMatterMax: number;
+  totalMax: number;
+  mcqNote: string;
+}
+
+export const MIND_MATTER_MAX = 10;
+export const FELLOWSHIP_TOTAL_MAX = 110;
+
+export function canonicalSpecRubricKey(name: string | null | undefined): string {
+  const n = String(name ?? "").toLowerCase().trim();
+  if (!n) return "";
+  if (n === "iol" || n === "iol fellowship" || n.includes("cataract & iol") || n.includes("cataract and iol") || /\biol\b/.test(n)) return "iol";
+  if (n.includes("phaco") || n.includes("refractive")) return "phacorefractive";
+  if (n.includes("vitreo")) return "vitreoretina";
+  if (n.includes("medical retina")) return "medicalretina";
+  if (n.includes("cornea")) return "cornea";
+  if (n.includes("glaucoma")) return "glaucoma";
+  if (n.includes("pediatric") || n.includes("paediatric")) return "pediatricophthalmology";
+  if (n.includes("oculo") || n.includes("orbit")) return "oculoplasty";
+  return n.replace(/[^a-z0-9]/g, "");
+}
+
+export function getSpecialityRubric(specName: string | null | undefined): SpecialityRubric {
+  const key = canonicalSpecRubricKey(specName);
+  if (key === "iol" || key === "phacorefractive") {
+    return {
+      key,
+      mcqMax: 25,
+      vivaMax: 75,
+      mindMatterMax: MIND_MATTER_MAX,
+      totalMax: FELLOWSHIP_TOTAL_MAX,
+      mcqNote: "25 Common MCQs",
+    };
+  }
+  if (key === "vitreoretina" || key === "medicalretina") {
+    return {
+      key,
+      mcqMax: 40,
+      vivaMax: 60,
+      mindMatterMax: MIND_MATTER_MAX,
+      totalMax: FELLOWSHIP_TOTAL_MAX,
+      mcqNote: "40 Speciality MCQs",
+    };
+  }
+  return {
+    key,
+    mcqMax: 40,
+    vivaMax: 60,
+    mindMatterMax: MIND_MATTER_MAX,
+    totalMax: FELLOWSHIP_TOTAL_MAX,
+    mcqNote: "40 MCQs (25+15)",
+  };
+}
+
+export function getMcqMaxForSpec(specName: string | null | undefined): number {
+  return getSpecialityRubric(specName).mcqMax;
+}
+
+export function getVivaMaxForSpec(specName: string | null | undefined): number {
+  return getSpecialityRubric(specName).vivaMax;
+}

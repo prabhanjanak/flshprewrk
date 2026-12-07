@@ -675,7 +675,21 @@ async function createAllTables(): Promise<void> {
     )
   `);
 
-  logger.info("[DB-BOOTSTRAP] All 34 tables verified and created if missing.");
+  // 35. Per-Speciality Written MCQ Scores (VR & MR separate papers; Anterior 25 vs 40)
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS candidate_mcq_scores (
+      id SERIAL PRIMARY KEY,
+      candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+      speciality_id INTEGER NOT NULL REFERENCES specialities(id) ON DELETE CASCADE,
+      score REAL NOT NULL,
+      max_score INTEGER NOT NULL DEFAULT 40,
+      entered_by INTEGER REFERENCES users(id),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(candidate_id, speciality_id)
+    )
+  `);
+
+  logger.info("[DB-BOOTSTRAP] All 35 tables verified and created if missing.");
 }
 
 /**
@@ -1493,6 +1507,7 @@ async function seedAndHealBaselineData(): Promise<void> {
         { table: "allocations", column: "speciality_id", dedupBy: "candidate_id" },
         { table: "batch_candidates", column: "speciality_id", dedupBy: "candidate_id" },
         { table: "viva_score_overrides", column: "speciality_id", dedupBy: "candidate_id" },
+        { table: "candidate_mcq_scores", column: "speciality_id", dedupBy: "candidate_id" },
       ];
 
       for (const { from, to } of mergeMap) {
@@ -1648,6 +1663,12 @@ async function consolidateDuplicateCandidatesAndSyncSubmissions(): Promise<void>
       await db.execute(sql`UPDATE batch_candidates SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
       await db.execute(sql`UPDATE doctor_assignments SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
       await db.execute(sql`UPDATE viva_score_overrides SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
+      await db.execute(sql`
+        DELETE FROM candidate_mcq_scores
+        WHERE candidate_id = ${sec.id}
+          AND speciality_id IN (SELECT speciality_id FROM candidate_mcq_scores WHERE candidate_id = ${primary.id})
+      `).catch(() => {});
+      await db.execute(sql`UPDATE candidate_mcq_scores SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
       await db.execute(sql`UPDATE allocations SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
       await db.execute(sql`UPDATE application_submissions SET candidate_id = ${primary.id} WHERE candidate_id = ${sec.id}`).catch(() => {});
 

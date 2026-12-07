@@ -3,6 +3,7 @@ import PDFDocument from "pdfkit";
 import path from "path";
 import fs from "fs";
 import * as XLSX from "xlsx";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "./rubrics";
 
 export interface AttendanceRow {
   candidateId: number;
@@ -171,19 +172,20 @@ export async function generateAttendanceSheetPdf(options: {
       { label: "Candidate Name", w: 150, align: "left" as const },
       { label: "Qualification & College", w: 110, align: "left" as const },
       { label: "Mobile & Email", w: 118, align: "left" as const },
-      { label: "MCQ (/40)", w: 54, align: "center" as const },
+      { label: "MCQ", w: 54, align: "center" as const },
       { label: "Mind Matter", w: 54, align: "center" as const },
       { label: "Candidate Signature", w: 112, align: "center" as const },
       { label: "Remarks / Panel", w: 71.8, align: "left" as const },
     ];
 
-    const drawTableHeader = (y: number): number => {
+    const drawTableHeader = (y: number, mcqMax: number = 40): number => {
       const h = 22;
       doc.rect(left, y, pageWidth, h).fill("#EA580C");
       let cx = left;
       doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#FFFFFF");
       for (const col of cols) {
-        doc.text(col.label, cx + 4, y + 7, {
+        const label = col.label === "MCQ" ? `MCQ (/${mcqMax})` : col.label;
+        doc.text(label, cx + 4, y + 7, {
           width: col.w - 8,
           align: col.align,
         });
@@ -246,6 +248,7 @@ export async function generateAttendanceSheetPdf(options: {
 
     activeGroups.forEach((group, gIdx) => {
       if (gIdx > 0) doc.addPage();
+      const groupRubric = getSpecialityRubric(group.specialityName);
 
       let curY = drawReportHeader(
         doc,
@@ -254,7 +257,7 @@ export async function generateAttendanceSheetPdf(options: {
         `SPECIALITY: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
         `Candidates: ${group.rows.length}   |   Panel Date: ______________`
       );
-      curY = drawTableHeader(curY);
+      curY = drawTableHeader(curY, groupRubric.mcqMax);
 
       group.rows.forEach((row, idx) => {
         const isMulti = row.allSpecialities.length > 1;
@@ -273,7 +276,7 @@ export async function generateAttendanceSheetPdf(options: {
             `SPECIALITY: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
             `Continued — Total Candidates: ${group.rows.length}`
           );
-          curY = drawTableHeader(curY);
+          curY = drawTableHeader(curY, groupRubric.mcqMax);
         }
 
         const bg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
@@ -353,7 +356,7 @@ export async function generateAttendanceSheetPdf(options: {
 
         // 6. MCQ Score / Present box
         doc.font("Helvetica-Bold").fontSize(8).fillColor("#1E293B");
-        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/40` : "[  ] P";
+        const mcqText = row.mcqScore != null ? `${Number(row.mcqScore).toFixed(1)}/${groupRubric.mcqMax}` : "[  ] P";
         doc.text(mcqText, cx + 2, curY + 11, { width: cols[5]!.w - 4, align: "center" });
         cx += cols[5]!.w;
 
@@ -368,7 +371,7 @@ export async function generateAttendanceSheetPdf(options: {
         // 9. Remarks / Viva indicator if already scored
         if (row.vivaScore != null) {
           doc.font("Helvetica").fontSize(7).fillColor("#047857");
-          doc.text(`Viva: ${Number(row.vivaScore).toFixed(1)}/50`, cx + 4, curY + 11, {
+          doc.text(`Viva: ${Number(row.vivaScore).toFixed(1)}/${groupRubric.vivaMax}`, cx + 4, curY + 11, {
             width: cols[8]!.w - 8,
             ellipsis: true,
           });
@@ -394,6 +397,7 @@ export function generateAttendanceSheetExcel(options: {
     if (group.rows.length === 0) continue;
 
     const sheetRows = group.rows.map((r, i) => {
+      const grpRubric = getSpecialityRubric(group.specialityName);
       const otherSpecs = r.allSpecialities.filter(
         (s) => s.toLowerCase() !== group.specialityName.toLowerCase()
       );
@@ -410,9 +414,9 @@ export function generateAttendanceSheetExcel(options: {
         "Email": r.email,
         "PG Qualification": r.qualification || "—",
         "Medical College": r.college || "—",
-        "MCQ Marks (/40)": r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
+        [`MCQ Marks (/${grpRubric.mcqMax})`]: r.mcqScore != null ? Number(r.mcqScore.toFixed(1)) : "Pending",
         "Mind Matter (/10)": r.psychometricScore != null ? Number(r.psychometricScore.toFixed(1)) : "Pending",
-        "Doctor Viva (/50)": r.vivaScore != null ? Number(r.vivaScore.toFixed(1)) : "Pending",
+        [`Doctor Viva (/${grpRubric.vivaMax})`]: r.vivaScore != null ? Number(r.vivaScore.toFixed(1)) : "Pending",
         "Attendance Status": "",
         "Candidate Signature": "",
         "Panel / Remarks": "",
@@ -471,19 +475,22 @@ export async function generateRankSheetPdf(options: {
     const pageWidth = doc.page.width - 56;
     const bottomLimit = doc.page.height - 56;
 
-    const cols = [
-      { label: "Rank", w: 42, align: "center" as const },
-      { label: "Code", w: 78, align: "left" as const },
-      { label: "Candidate Name", w: 165, align: "left" as const },
-      { label: "PG Qualification", w: 125, align: "left" as const },
-      { label: "MCQ (/40)", w: 62, align: "center" as const },
-      { label: "Mind Matter (/10)", w: 72, align: "center" as const },
-      { label: "Doctor Viva (/50)", w: 72, align: "center" as const },
-      { label: "Total (/100)", w: 68, align: "center" as const },
-      { label: "Status / Unit", w: 101.8, align: "left" as const },
-    ];
+    const buildColsForGroup = (groupSpecName: string) => {
+      const rubric = getSpecialityRubric(groupSpecName);
+      return [
+        { label: "Rank", w: 42, align: "center" as const },
+        { label: "Code", w: 78, align: "left" as const },
+        { label: "Candidate Name", w: 165, align: "left" as const },
+        { label: "PG Qualification", w: 125, align: "left" as const },
+        { label: `MCQ (/${rubric.mcqMax})`, w: 62, align: "center" as const },
+        { label: "Mind Matter (/10)", w: 72, align: "center" as const },
+        { label: `Doctor Viva (/${rubric.vivaMax})`, w: 72, align: "center" as const },
+        { label: `Total (/${FELLOWSHIP_TOTAL_MAX})`, w: 68, align: "center" as const },
+        { label: "Status / Unit", w: 101.8, align: "left" as const },
+      ];
+    };
 
-    const drawTableHeader = (y: number): number => {
+    const drawTableHeader = (y: number, cols: ReturnType<typeof buildColsForGroup>): number => {
       const h = 22;
       doc.rect(left, y, pageWidth, h).fill("#1E293B");
       let cx = left;
@@ -495,7 +502,8 @@ export async function generateRankSheetPdf(options: {
       return y + h;
     };
 
-    const drawFooter = () => {
+    const drawFooter = (groupSpecName: string) => {
+      const rubric = getSpecialityRubric(groupSpecName);
       const fy = doc.page.height - 46;
       doc
         .moveTo(left, fy)
@@ -508,7 +516,7 @@ export async function generateRankSheetPdf(options: {
         .fontSize(8)
         .fillColor("#334155")
         .text(
-          "Total Formula: MCQ (Max 40, no negative marking) + Mind Matter (Max 10) + Doctor Interview Viva (Max 50) = 100 Marks        |        Controller of Examinations: ______________________",
+          `Total Formula: MCQ (Max ${rubric.mcqMax}) + Mind Matter (Max 10) + Doctor Interview Viva (Max ${rubric.vivaMax}) = ${FELLOWSHIP_TOTAL_MAX} Marks        |        Controller of Examinations: ______________________`,
           left,
           fy + 10,
           { width: pageWidth }
@@ -531,21 +539,23 @@ export async function generateRankSheetPdf(options: {
 
     activeGroups.forEach((group, gIdx) => {
       if (gIdx > 0) doc.addPage();
+      const cols = buildColsForGroup(group.specialityName);
+      const groupRubric = getSpecialityRubric(group.specialityName);
 
       let curY = drawReportHeader(
         doc,
         "OFFICIAL FELLOWSHIP MERIT RANK SHEET",
         `${options.programName}${options.academicSession ? ` (${options.academicSession})` : ""}`,
         `SPECIALITY MERIT LIST: ${group.specialityName.toUpperCase()} (${group.specialityCode})`,
-        `Total Candidates: ${group.rows.length}   |   Max Marks: 100`,
+        `Total Candidates: ${group.rows.length}   |   Max Marks: ${FELLOWSHIP_TOTAL_MAX} (${groupRubric.mcqMax} MCQ + ${groupRubric.vivaMax} Viva + 10 MM)`,
         "#1E40AF"
       );
-      curY = drawTableHeader(curY);
+      curY = drawTableHeader(curY, cols);
 
       group.rows.forEach((row, idx) => {
         const rowH = row.otherSpecialities && row.otherSpecialities.length > 0 ? 30 : 25;
         if (curY + rowH > bottomLimit) {
-          drawFooter();
+          drawFooter(group.specialityName);
           doc.addPage();
           curY = drawReportHeader(
             doc,
@@ -555,7 +565,7 @@ export async function generateRankSheetPdf(options: {
             `Continued — Total: ${group.rows.length}`,
             "#1E40AF"
           );
-          curY = drawTableHeader(curY);
+          curY = drawTableHeader(curY, cols);
         }
 
         const bg = idx % 2 === 0 ? "#FFFFFF" : "#F8FAFC";
@@ -639,7 +649,7 @@ export async function generateRankSheetPdf(options: {
         curY += rowH;
       });
 
-      drawFooter();
+      drawFooter(group.specialityName);
     });
 
     doc.end();

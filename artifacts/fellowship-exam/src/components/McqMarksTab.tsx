@@ -13,6 +13,8 @@ import {
   ArrowUpDown, Hash, HelpCircle, Loader2, UserX, UserCheck
 } from "lucide-react";
 
+import { getSpecialityRubric } from "../lib/rubrics";
+
 interface Candidate {
   id: number;
   candidateCode: string;
@@ -23,6 +25,7 @@ interface Candidate {
   isAbsent?: boolean;
   absentReason?: string | null;
   mcqScore?: number | string | null;
+  mcqScoresBySpec?: Record<number, number>;
   psychometricScore?: number | string | null;
   specializations?: string[];
   applications?: any[];
@@ -67,12 +70,20 @@ interface McqMarksTabProps {
 export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTabProps) {
   const { user } = useAuth();
   const isSuperAdmin = user?.role === "super_admin";
-  // Local state for entered marks: candidateId -> string value
-  const [marks, setMarks] = useState<Record<number, string>>({});
-  // Set of dirty candidate IDs that have unsaved changes
-  const [dirty, setDirty] = useState<Set<number>>(new Set());
-  // Set of candidate IDs saved in the current session
-  const [justSaved, setJustSaved] = useState<Set<number>>(new Set());
+  // Keyed as `${candidateId}:${specialityId ?? "default"}` so VR, MR, IOL, Cornea etc. store separate MCQ scores cleanly
+  const [marks, setMarks] = useState<Record<string, string>>({});
+  const [dirty, setDirty] = useState<Set<string>>(new Set());
+  const [justSaved, setJustSaved] = useState<Set<string>>(new Set());
+
+  const makeKey = (candidateId: number, specId: number | null) =>
+    `${candidateId}:${specId ?? "default"}`;
+  const parseKey = (key: string): { candidateId: number; specialityId: number | null } => {
+    const [cidStr, sidStr] = key.split(":");
+    return {
+      candidateId: Number(cidStr),
+      specialityId: sidStr && sidStr !== "default" ? Number(sidStr) : null,
+    };
+  };
 
   // Search & Filters
   const [search, setSearch] = useState("");
@@ -80,6 +91,71 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   const [statusFilter, setStatusFilter] = useState<"all" | "missing" | "entered" | "absent">("all");
   const [sortBy, setSortBy] = useState<"code" | "name" | "score">("code");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("asc");
+
+  // Deduplicated canonical specialities list (matching DB IDs so each speciality saves independently)
+  const canonicalSpecialities = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { id: number; name: string; code: string }[] = [];
+    for (const sp of specialities) {
+      const k = canonicalSpecKey(sp.name);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ ...sp, name: canonicalSpecDisplay(sp.name) });
+      }
+    }
+    return out;
+  }, [specialities]);
+
+  const activeSpecObj = useMemo(
+    () => (selectedSpec !== "all" ? canonicalSpecialities.find((s) => s.name === selectedSpec) ?? null : null),
+    [selectedSpec, canonicalSpecialities]
+  );
+  const activeRubric = activeSpecObj ? getSpecialityRubric(activeSpecObj.name) : null;
+
+  const getCandidateSpecEntries = (c: Candidate): { specId: number | null; specName: string; mcqMax: number }[] => {
+    const byKey = new Map<string, { specId: number | null; specName: string; mcqMax: number }>();
+    const pushSpec = (specId?: number | null, rawName?: string | null) => {
+      const cleanName = rawName ? canonicalSpecDisplay(rawName) : "";
+      const key = cleanName ? canonicalSpecKey(cleanName) : (specId ? `id:${specId}` : "");
+      if (!key || byKey.has(key)) return;
+      const matchedSpec = canonicalSpecialities.find((sp) => canonicalSpecKey(sp.name) === key)
+        ?? (specId ? specialities.find((sp) => sp.id === specId) : undefined);
+      const finalName = matchedSpec?.name ?? cleanName;
+      const finalId = matchedSpec?.id ?? (specId || null);
+      byKey.set(key, {
+        specId: finalId,
+        specName: finalName,
+        mcqMax: getSpecialityRubric(finalName).mcqMax,
+      });
+    };
+    if (c.preferences && Array.isArray(c.preferences)) {
+      c.preferences.forEach((p: any) => {
+        const sp = specialities.find((s) => s.id === p.specialityId);
+        pushSpec(p.specialityId, p.specialityName ?? sp?.name);
+      });
+    }
+    if (c.applications && Array.isArray(c.applications)) {
+      c.applications.forEach((a: any) => {
+        const sp = specialities.find((s) => s.id === a.specialityId);
+        pushSpec(a.specialityId, a.specialityName ?? sp?.name);
+      });
+    }
+    if (c.specializations && Array.isArray(c.specializations)) {
+      c.specializations.forEach((s) => s && pushSpec(null, s));
+    }
+    if (byKey.size === 0) {
+      return [{ specId: null, specName: "General", mcqMax: 40 }];
+    }
+    return Array.from(byKey.values());
+  };
+
+  const getCandidateSpecs = (c: Candidate): string[] =>
+    getCandidateSpecEntries(c).map((e) => e.specName);
+
+  const matchesSpecialityName = (c: Candidate, specName: string): boolean => {
+    const targetKey = canonicalSpecKey(specName);
+    return getCandidateSpecs(c).some((s) => canonicalSpecKey(s) === targetKey);
+  };
 
   const toggleAbsentMutation = useMutation({
     mutationFn: async ({ candidateId, isAbsent }: { candidateId: number; isAbsent: boolean }) => {
@@ -110,52 +186,59 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   });
 
   // Input refs for keyboard navigation (Tab/Enter moves to next row)
-  const inputRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  // Initialize local marks from candidates list whenever candidates change
+  // Initialize local per-speciality marks whenever candidates/specialities change
   useEffect(() => {
     setMarks((prev) => {
       const next = { ...prev };
       for (const c of candidates) {
-        // Only update if not currently modified/dirty in the editor
-        if (!dirty.has(c.id)) {
-          next[c.id] = c.mcqScore !== null && c.mcqScore !== undefined && c.mcqScore !== ""
-            ? String(c.mcqScore)
-            : "";
+        const fallback = c.mcqScore !== null && c.mcqScore !== undefined && c.mcqScore !== ""
+          ? String(c.mcqScore)
+          : "";
+        const entries = getCandidateSpecEntries(c);
+        for (const ent of entries) {
+          const k = makeKey(c.id, ent.specId);
+          if (!dirty.has(k)) {
+            const perSpecVal = ent.specId != null ? c.mcqScoresBySpec?.[ent.specId] : undefined;
+            next[k] = perSpecVal !== undefined && perSpecVal !== null
+              ? String(perSpecVal)
+              : (entries.length <= 1 ? fallback : "");
+          }
         }
       }
       return next;
     });
-  }, [candidates, dirty]);
+  }, [candidates, canonicalSpecialities, dirty]);
 
   // Batch save mutation
   const batchSaveMutation = useMutation({
-    mutationFn: async (updates: Array<{ candidateId: number; mcqScore: number | null }>) => {
+    mutationFn: async (updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }>) => {
       return api.post<{ success: boolean; updatedCount: number }>("/candidates/batch-mcq-marks", { updates });
     },
     onSuccess: (data, variables) => {
-      const savedIds = new Set(variables.map((v) => v.candidateId));
+      const savedKeys = new Set(variables.map((v) => makeKey(v.candidateId, v.specialityId ?? null)));
       setDirty((prev) => {
         const next = new Set(prev);
-        savedIds.forEach((id) => next.delete(id));
+        savedKeys.forEach((k) => next.delete(k));
         return next;
       });
       setJustSaved((prev) => {
         const next = new Set(prev);
-        savedIds.forEach((id) => next.add(id));
+        savedKeys.forEach((k) => next.add(k));
         return next;
       });
 
       toast({
         title: "MCQ Marks Saved",
-        description: `Successfully updated written MCQ marks for ${data.updatedCount ?? variables.length} candidate(s).`,
+        description: `Successfully updated written MCQ marks for ${data.updatedCount ?? variables.length} entry/entries.`,
       });
 
-      // Invalidate relevant queries so rankings and marksheet update immediately
       qc.invalidateQueries({ queryKey: ["candidates"] });
       qc.invalidateQueries({ queryKey: ["interview-scores"] });
       qc.invalidateQueries({ queryKey: ["rankings"] });
       qc.invalidateQueries({ queryKey: ["doctor-stats"] });
+      qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
     },
     onError: (err: Error) => {
       toast({
@@ -166,27 +249,43 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     },
   });
 
-  // Handle single candidate mark change
-  const handleMarkChange = (candidateId: number, val: string) => {
-    setMarks((prev) => ({ ...prev, [candidateId]: val }));
-    setDirty((prev) => new Set(prev).add(candidateId));
+  // Handle single mark change
+  const handleMarkChange = (key: string, val: string) => {
+    setMarks((prev) => ({ ...prev, [key]: val }));
+    setDirty((prev) => new Set(prev).add(key));
     setJustSaved((prev) => {
       const next = new Set(prev);
-      next.delete(candidateId);
+      next.delete(key);
       return next;
     });
   };
 
-  // Save single candidate mark
-  const handleSaveSingle = (candidateId: number) => {
-    const rawVal = marks[candidateId]?.trim() ?? "";
+  const getMaxForKey = (key: string): number => {
+    const { candidateId, specialityId } = parseKey(key);
+    if (specialityId) {
+      const sp = specialities.find((s) => s.id === specialityId);
+      if (sp) return getSpecialityRubric(sp.name).mcqMax;
+    }
+    const cand = candidates.find((c) => c.id === candidateId);
+    if (cand) {
+      const entries = getCandidateSpecEntries(cand);
+      if (entries.length === 1) return entries[0]!.mcqMax;
+    }
+    return 40;
+  };
+
+  // Save single mark cell
+  const handleSaveSingle = (key: string) => {
+    const { candidateId, specialityId } = parseKey(key);
+    const maxAllowed = getMaxForKey(key);
+    const rawVal = marks[key]?.trim() ?? "";
     let scoreNum: number | null = null;
     if (rawVal !== "") {
       const parsed = parseFloat(rawVal);
-      if (isNaN(parsed) || parsed < 0 || parsed > 40) {
+      if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
         toast({
           title: "Invalid Score",
-          description: "MCQ score must be a number between 0 and 40 marks (no negative marking).",
+          description: `MCQ score must be between 0 and ${maxAllowed} marks (no negative marking).`,
           variant: "destructive",
         });
         return;
@@ -194,30 +293,32 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
       scoreNum = Math.round(parsed * 10) / 10;
     }
 
-    batchSaveMutation.mutate([{ candidateId, mcqScore: scoreNum }]);
+    batchSaveMutation.mutate([{ candidateId, specialityId, mcqScore: scoreNum }]);
   };
 
   // Save all dirty marks
   const handleSaveAll = () => {
     if (dirty.size === 0) return;
 
-    const updates: Array<{ candidateId: number; mcqScore: number | null }> = [];
-    for (const cid of Array.from(dirty)) {
-      const rawVal = marks[cid]?.trim() ?? "";
+    const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }> = [];
+    for (const k of Array.from(dirty)) {
+      const { candidateId, specialityId } = parseKey(k);
+      const maxAllowed = getMaxForKey(k);
+      const rawVal = marks[k]?.trim() ?? "";
       if (rawVal === "") {
-        updates.push({ candidateId: cid, mcqScore: null });
+        updates.push({ candidateId, specialityId, mcqScore: null });
       } else {
         const parsed = parseFloat(rawVal);
-        if (isNaN(parsed) || parsed < 0 || parsed > 40) {
-          const cand = candidates.find((c) => c.id === cid);
+        if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
+          const cand = candidates.find((c) => c.id === candidateId);
           toast({
             title: "Invalid Score Detected",
-            description: `Score for ${cand?.fullName || `Candidate #${cid}`} must be between 0 and 40 (no negative marking).`,
+            description: `Score for ${cand?.fullName || `Candidate #${candidateId}`} must be between 0 and ${maxAllowed} (no negative marking).`,
             variant: "destructive",
           });
           return;
         }
-        updates.push({ candidateId: cid, mcqScore: Math.round(parsed * 10) / 10 });
+        updates.push({ candidateId, specialityId, mcqScore: Math.round(parsed * 10) / 10 });
       }
     }
 
@@ -225,45 +326,6 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
       batchSaveMutation.mutate(updates);
     }
   };
-
-  // Helper to extract canonical candidate specialties without duplicates
-  const getCandidateSpecs = (c: Candidate): string[] => {
-    const byKey = new Map<string, string>();
-    const pushRaw = (raw: string) => {
-      if (!raw || !raw.trim()) return;
-      const k = canonicalSpecKey(raw);
-      if (!byKey.has(k)) byKey.set(k, canonicalSpecDisplay(raw));
-    };
-    if (c.preferences && Array.isArray(c.preferences)) {
-      c.preferences.forEach((p: any) => p.specialityName && pushRaw(p.specialityName));
-    }
-    if (c.applications && Array.isArray(c.applications)) {
-      c.applications.forEach((a: any) => a.specialityName && pushRaw(a.specialityName));
-    }
-    if (c.specializations && Array.isArray(c.specializations)) {
-      c.specializations.forEach((s) => s && pushRaw(s));
-    }
-    return Array.from(byKey.values());
-  };
-
-  const matchesSpecialityName = (c: Candidate, specName: string): boolean => {
-    const targetKey = canonicalSpecKey(specName);
-    return getCandidateSpecs(c).some((s) => canonicalSpecKey(s) === targetKey);
-  };
-
-  // Deduplicated canonical specialities list
-  const canonicalSpecialities = useMemo(() => {
-    const seen = new Set<string>();
-    const out: { id: number; name: string; code: string }[] = [];
-    for (const sp of specialities) {
-      const k = canonicalSpecKey(sp.name);
-      if (!seen.has(k)) {
-        seen.add(k);
-        out.push({ ...sp, name: canonicalSpecDisplay(sp.name) });
-      }
-    }
-    return out;
-  }, [specialities]);
 
   // Count per speciality for separate tabs
   const specCounts = useMemo(() => {
@@ -275,14 +337,30 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     return counts;
   }, [candidates, canonicalSpecialities]);
 
+  // Primary mark key for a candidate in the active view
+  const getPrimaryKey = (c: Candidate): string => {
+    if (activeSpecObj) return makeKey(c.id, activeSpecObj.id);
+    const first = getCandidateSpecEntries(c)[0];
+    return makeKey(c.id, first?.specId ?? null);
+  };
+
+  const getCandidateHasEnteredMark = (c: Candidate): boolean => {
+    if (activeSpecObj) {
+      const v = marks[makeKey(c.id, activeSpecObj.id)];
+      return v !== undefined && v !== null && v.trim() !== "";
+    }
+    return getCandidateSpecEntries(c).some((ent) => {
+      const v = marks[makeKey(c.id, ent.specId)];
+      return v !== undefined && v !== null && v.trim() !== "";
+    });
+  };
+
   // Filtered and sorted candidate list
   const filteredList = useMemo(() => {
     return candidates
       .filter((c) => {
-        // Status filter: ignore rejected candidates
         if (c.status === "rejected") return false;
 
-        // Search text
         if (search) {
           const q = search.toLowerCase();
           const matchName = c.fullName?.toLowerCase().includes(q);
@@ -291,14 +369,11 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
           if (!matchName && !matchCode && !matchEmail) return false;
         }
 
-        // Speciality filter
         if (selectedSpec !== "all" && !matchesSpecialityName(c, selectedSpec)) {
           return false;
         }
 
-        // Status / Attendance filter
-        const currentMark = marks[c.id];
-        const hasScore = currentMark !== undefined && currentMark !== null && currentMark.trim() !== "";
+        const hasScore = getCandidateHasEnteredMark(c);
         if (statusFilter === "absent" && !c.isAbsent) return false;
         if (statusFilter === "missing" && (hasScore || c.isAbsent)) return false;
         if (statusFilter === "entered" && (!hasScore || c.isAbsent)) return false;
@@ -312,26 +387,28 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
         } else if (sortBy === "name") {
           cmp = (a.fullName || "").localeCompare(b.fullName || "");
         } else if (sortBy === "score") {
-          const sA = parseFloat(marks[a.id] || "-1");
-          const sB = parseFloat(marks[b.id] || "-1");
+          const sA = parseFloat(marks[getPrimaryKey(a)] || "-1");
+          const sB = parseFloat(marks[getPrimaryKey(b)] || "-1");
           cmp = sA - sB;
         }
         return sortOrder === "asc" ? cmp : -cmp;
       });
-  }, [candidates, search, selectedSpec, statusFilter, sortBy, sortOrder, marks]);
+  }, [candidates, search, selectedSpec, statusFilter, sortBy, sortOrder, marks, activeSpecObj, canonicalSpecialities]);
 
-  // KPI Calculations
+  // KPI Calculations (reflect active speciality tab or overall cohort)
   const stats = useMemo(() => {
-    const activeCandidates = candidates.filter((c) => c.status !== "rejected");
-    const presentCandidates = activeCandidates.filter((c) => !c.isAbsent);
-    const absentCount = activeCandidates.filter((c) => c.isAbsent).length;
-    const total = activeCandidates.length;
+    const scopeCandidates = candidates.filter(
+      (c) => c.status !== "rejected" && (selectedSpec === "all" || matchesSpecialityName(c, selectedSpec))
+    );
+    const presentCandidates = scopeCandidates.filter((c) => !c.isAbsent);
+    const absentCount = scopeCandidates.filter((c) => c.isAbsent).length;
+    const total = scopeCandidates.length;
     let enteredCount = 0;
     let sumScore = 0;
     let highest = 0;
 
     presentCandidates.forEach((c) => {
-      const val = marks[c.id];
+      const val = marks[getPrimaryKey(c)];
       if (val !== undefined && val !== null && val.trim() !== "") {
         const num = parseFloat(val);
         if (!isNaN(num)) {
@@ -347,20 +424,33 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
     const pct = presentCandidates.length > 0 ? Math.round((enteredCount / presentCandidates.length) * 100) : 0;
 
     return { total, absentCount, enteredCount, pending, avg, highest: enteredCount > 0 ? highest.toFixed(1) : "—", pct };
-  }, [candidates, marks]);
+  }, [candidates, marks, selectedSpec, activeSpecObj, canonicalSpecialities]);
 
   // Export to CSV
   const handleExportCsv = () => {
-    const headers = ["Roll_No", "Candidate_Name", "Specialities", "Email", "Phone", "MCQ_Score_Max_40", "Status"];
-    const rows = filteredList.map((c) => [
-      `"${c.candidateCode || ""}"`,
-      `"${c.fullName || ""}"`,
-      `"${getCandidateSpecs(c).join(", ")}"`,
-      `"${c.email || ""}"`,
-      `"${c.phone || ""}"`,
-      marks[c.id] ?? "",
-      c.status,
-    ]);
+    const headers = ["Roll_No", "Candidate_Name", "Specialities", "Email", "Phone", "MCQ_Score", "MCQ_Max", "Status"];
+    const rows = filteredList.map((c) => {
+      const entries = activeSpecObj
+        ? [{ specId: activeSpecObj.id, specName: activeSpecObj.name, mcqMax: getSpecialityRubric(activeSpecObj.name).mcqMax }]
+        : getCandidateSpecEntries(c);
+      const scoreSummary = entries
+        .map((e) => {
+          const val = marks[makeKey(c.id, e.specId)] ?? "";
+          return entries.length > 1 ? `${e.specName}: ${val || "—"}` : val;
+        })
+        .join(" | ");
+      const maxSummary = activeRubric ? String(activeRubric.mcqMax) : entries.map((e) => e.mcqMax).join("/");
+      return [
+        `"${c.candidateCode || ""}"`,
+        `"${c.fullName || ""}"`,
+        `"${getCandidateSpecs(c).join(", ")}"`,
+        `"${c.email || ""}"`,
+        `"${c.phone || ""}"`,
+        `"${scoreSummary}"`,
+        `"${maxSummary}"`,
+        c.status,
+      ];
+    });
 
     const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const encodedUri = encodeURI(csvContent);
@@ -374,25 +464,29 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
   };
 
   // Keyboard navigation between rows
-  const handleKeyDown = (e: React.KeyboardEvent, index: number, candidateId: number) => {
+  const handleKeyDown = (e: React.KeyboardEvent, index: number, key: string) => {
     if (e.key === "Enter" || e.key === "ArrowDown") {
       e.preventDefault();
-      // Auto-save current row if dirty
-      if (dirty.has(candidateId)) {
-        handleSaveSingle(candidateId);
+      if (dirty.has(key)) {
+        handleSaveSingle(key);
       }
-      // Focus next row
       const nextCandidate = filteredList[index + 1];
-      if (nextCandidate && inputRefs.current[nextCandidate.id]) {
-        inputRefs.current[nextCandidate.id]?.focus();
-        inputRefs.current[nextCandidate.id]?.select();
+      if (nextCandidate) {
+        const nextKey = getPrimaryKey(nextCandidate);
+        if (inputRefs.current[nextKey]) {
+          inputRefs.current[nextKey]?.focus();
+          inputRefs.current[nextKey]?.select();
+        }
       }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       const prevCandidate = filteredList[index - 1];
-      if (prevCandidate && inputRefs.current[prevCandidate.id]) {
-        inputRefs.current[prevCandidate.id]?.focus();
-        inputRefs.current[prevCandidate.id]?.select();
+      if (prevCandidate) {
+        const prevKey = getPrimaryKey(prevCandidate);
+        if (inputRefs.current[prevKey]) {
+          inputRefs.current[prevKey]?.focus();
+          inputRefs.current[prevKey]?.select();
+        }
       }
     }
   };
@@ -445,7 +539,9 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
               <Sparkles className="h-3 w-3 text-indigo-600" /> Average MCQ
             </span>
             <p className="text-2xl font-black text-indigo-700 font-mono">{stats.avg}</p>
-            <span className="text-[10px] text-indigo-600/80 font-semibold">Out of 40.0 (No neg. marking)</span>
+            <span className="text-[10px] text-indigo-600/80 font-semibold">
+              {activeRubric ? `Out of ${activeRubric.mcqMax}.0 (${activeSpecObj?.name})` : "Out of 25 or 40 marks"}
+            </span>
           </CardContent>
         </Card>
 
@@ -584,7 +680,16 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                 <HelpCircle className="h-3.5 w-3.5" />
               </span>
               <span>
-                Enter candidate MCQ entrance score (<strong>0 – 40 marks, no negative marking</strong>). Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">Enter</kbd> or <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">↓ Down Arrow</kbd> to jump directly to the next row.
+                {activeRubric ? (
+                  <>
+                    Enter <strong>{activeSpecObj?.name}</strong> MCQ score (<strong>0 – {activeRubric.mcqMax} marks</strong> · {activeRubric.mcqNote}). Separate speciality scores are stored independently.
+                  </>
+                ) : (
+                  <>
+                    Enter MCQ score per speciality: <strong>IOL &amp; Phaco Refractive max 25</strong>; <strong>VR, MR, Cornea, Glaucoma, Pediatric &amp; Oculoplasty max 40</strong>. Select a speciality tab above for focused single-column entry.
+                  </>
+                )}{" "}
+                Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">Enter</kbd> or <kbd className="px-1.5 py-0.5 bg-white border border-blue-200 rounded text-[10px] font-mono font-bold text-slate-800">↓ Down Arrow</kbd> to jump next.
               </span>
             </div>
             {dirty.size > 0 && (
@@ -625,20 +730,55 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                     <th className="py-3 px-4 w-28">Roll No</th>
                     <th className="py-3 px-4">Candidate Name</th>
                     <th className="py-3 px-4">Applied Speciality</th>
-                    <th className="py-3 px-4 w-52 text-center">MCQ Score (/40)</th>
+                    <th className="py-3 px-4 min-w-[210px] text-center">
+                      {activeRubric ? `MCQ Score (/${activeRubric.mcqMax})` : "MCQ Score (/25 or /40)"}
+                    </th>
                     <th className="py-3 px-4 w-32 text-center">Status</th>
                     <th className="py-3 px-4 w-24 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                   {filteredList.map((c, idx) => {
-                    const currentVal = marks[c.id] ?? "";
-                    const isDirty = dirty.has(c.id);
-                    const wasJustSaved = justSaved.has(c.id);
+                    const specEntries = activeSpecObj
+                      ? [{ specId: activeSpecObj.id, specName: activeSpecObj.name, mcqMax: activeRubric!.mcqMax }]
+                      : getCandidateSpecEntries(c);
+                    const rowKeys = specEntries.map((ent) => makeKey(c.id, ent.specId));
+                    const isDirty = rowKeys.some((k) => dirty.has(k));
+                    const wasJustSaved = !isDirty && rowKeys.some((k) => justSaved.has(k));
+                    const allEntered = rowKeys.every((k) => {
+                      const v = marks[k];
+                      return v !== undefined && v.trim() !== "" && !isNaN(parseFloat(v));
+                    });
+                    const anyEntered = rowKeys.some((k) => {
+                      const v = marks[k];
+                      return v !== undefined && v.trim() !== "" && !isNaN(parseFloat(v));
+                    });
                     const specs = getCandidateSpecs(c);
-                    const hasValidNum = currentVal !== "" && !isNaN(parseFloat(currentVal));
-                    const numVal = hasValidNum ? parseFloat(currentVal) : null;
-                    const isOutOfBounds = numVal !== null && (numVal < 0 || numVal > 40);
+
+                    const saveCandidateDirtyKeys = () => {
+                      const updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }> = [];
+                      for (const k of rowKeys) {
+                        if (!dirty.has(k)) continue;
+                        const { specialityId } = parseKey(k);
+                        const maxAllowed = getMaxForKey(k);
+                        const rawVal = marks[k]?.trim() ?? "";
+                        if (rawVal === "") {
+                          updates.push({ candidateId: c.id, specialityId, mcqScore: null });
+                        } else {
+                          const parsed = parseFloat(rawVal);
+                          if (isNaN(parsed) || parsed < 0 || parsed > maxAllowed) {
+                            toast({
+                              title: "Invalid Score",
+                              description: `Score must be between 0 and ${maxAllowed}.`,
+                              variant: "destructive",
+                            });
+                            return;
+                          }
+                          updates.push({ candidateId: c.id, specialityId, mcqScore: Math.round(parsed * 10) / 10 });
+                        }
+                      }
+                      if (updates.length > 0) batchSaveMutation.mutate(updates);
+                    };
 
                     return (
                       <tr
@@ -693,49 +833,70 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                           </div>
                         </td>
 
-                        {/* Editable MCQ Score Input */}
+                        {/* Editable Per-Speciality MCQ Score Input(s) */}
                         <td className="py-2.5 px-4">
                           {c.isAbsent ? (
                             <div className="text-center text-[11px] font-black uppercase tracking-wider text-rose-600 bg-rose-50 border border-rose-200 rounded-xl py-2.5 px-3">
                               Marked Absent
                             </div>
                           ) : (
-                          <div className="flex items-center justify-center gap-2">
-                            <div className="relative w-28">
-                              <Input
-                                ref={(el) => { inputRefs.current[c.id] = el; }}
-                                type="number"
-                                inputMode="decimal"
-                                min={0}
-                                max={40}
-                                step={0.5}
-                                placeholder="0 - 40"
-                                value={currentVal}
-                                onChange={(e) => handleMarkChange(c.id, e.target.value)}
-                                onKeyDown={(e) => handleKeyDown(e, idx, c.id)}
-                                onBlur={() => {
-                                  if (isDirty) {
-                                    handleSaveSingle(c.id);
-                                  }
-                                }}
-                                className={`h-11 pr-9 text-center font-mono font-black text-sm rounded-xl transition-all shadow-inner ${
-                                  isOutOfBounds
-                                    ? "border-red-400 bg-red-50 text-red-700 focus:ring-red-500"
-                                    : isDirty
-                                    ? "border-amber-400 bg-amber-50/80 text-amber-900 focus:ring-amber-500 font-extrabold"
-                                    : hasValidNum
-                                    ? "border-emerald-300 bg-emerald-50/30 text-emerald-900 font-black"
-                                    : "border-slate-200 bg-white text-slate-800"
-                                }`}
-                              />
-                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
-                                /40
-                              </span>
-                            </div>
+                          <div className="flex flex-col items-center gap-1.5">
+                            {specEntries.map((ent, eIdx) => {
+                              const cellKey = makeKey(c.id, ent.specId);
+                              const cellVal = marks[cellKey] ?? "";
+                              const cellDirty = dirty.has(cellKey);
+                              const cellValid = cellVal !== "" && !isNaN(parseFloat(cellVal));
+                              const cellNum = cellValid ? parseFloat(cellVal) : null;
+                              const cellOut = cellNum !== null && (cellNum < 0 || cellNum > ent.mcqMax);
+                              return (
+                                <div key={cellKey} className="flex flex-col items-center">
+                                  <div className="flex items-center justify-center gap-2">
+                                    {specEntries.length > 1 && !activeSpecObj && (
+                                      <span className="text-[10px] font-black text-slate-600 w-24 truncate text-right" title={ent.specName}>
+                                        {ent.specName}:
+                                      </span>
+                                    )}
+                                    <div className="relative w-28">
+                                      <Input
+                                        ref={(el) => {
+                                          if (eIdx === 0 || activeSpecObj) inputRefs.current[cellKey] = el;
+                                        }}
+                                        type="number"
+                                        inputMode="decimal"
+                                        min={0}
+                                        max={ent.mcqMax}
+                                        step={0.5}
+                                        placeholder={`0 - ${ent.mcqMax}`}
+                                        value={cellVal}
+                                        onChange={(e) => handleMarkChange(cellKey, e.target.value)}
+                                        onKeyDown={(e) => handleKeyDown(e, idx, cellKey)}
+                                        onBlur={() => {
+                                          if (cellDirty) {
+                                            handleSaveSingle(cellKey);
+                                          }
+                                        }}
+                                        className={`h-10 pr-9 text-center font-mono font-black text-sm rounded-xl transition-all shadow-inner ${
+                                          cellOut
+                                            ? "border-red-400 bg-red-50 text-red-700 focus:ring-red-500"
+                                            : cellDirty
+                                            ? "border-amber-400 bg-amber-50/80 text-amber-900 focus:ring-amber-500 font-extrabold"
+                                            : cellValid
+                                            ? "border-emerald-300 bg-emerald-50/30 text-emerald-900 font-black"
+                                            : "border-slate-200 bg-white text-slate-800"
+                                        }`}
+                                      />
+                                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400 pointer-events-none">
+                                        /{ent.mcqMax}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {cellOut && (
+                                    <p className="text-[10px] font-bold text-red-600 text-center mt-0.5">Must be 0 – {ent.mcqMax}</p>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
-                          )}
-                          {!c.isAbsent && isOutOfBounds && (
-                            <p className="text-[10px] font-bold text-red-600 text-center mt-1">Must be 0 – 40</p>
                           )}
                         </td>
 
@@ -753,9 +914,13 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                             <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px] font-bold px-2 py-0.5 flex items-center gap-1 justify-center w-fit mx-auto">
                               <Check className="h-3 w-3 text-emerald-600" /> Saved
                             </Badge>
-                          ) : hasValidNum ? (
+                          ) : allEntered ? (
                             <Badge className="bg-slate-100 text-slate-700 border-slate-200 text-[10px] font-bold px-2 py-0.5">
                               Recorded
+                            </Badge>
+                          ) : anyEntered ? (
+                            <Badge className="bg-sky-100 text-sky-800 border-sky-200 text-[10px] font-bold px-2 py-0.5">
+                              Partial
                             </Badge>
                           ) : (
                             <Badge variant="outline" className="text-slate-400 border-dashed text-[10px] font-normal px-2 py-0.5">
@@ -772,7 +937,7 @@ export function McqMarksTab({ toast, qc, candidates, specialities }: McqMarksTab
                                 variant="ghost"
                                 size="sm"
                                 disabled={!isDirty || batchSaveMutation.isPending}
-                                onClick={() => handleSaveSingle(c.id)}
+                                onClick={saveCandidateDirtyKeys}
                                 className={`h-8 px-2.5 rounded-lg text-xs font-bold gap-1 transition-all ${
                                   isDirty
                                     ? "text-orange-600 hover:text-orange-700 hover:bg-orange-50 bg-orange-50/50"

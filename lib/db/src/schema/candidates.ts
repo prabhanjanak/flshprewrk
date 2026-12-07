@@ -1,4 +1,4 @@
-import { pgTable, text, serial, timestamp, integer, pgEnum, boolean, index } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, timestamp, integer, pgEnum, boolean, index, real, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -42,3 +42,16 @@ export const candidatesTable = pgTable("candidates", {
 export const insertCandidateSchema = createInsertSchema(candidatesTable).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertCandidate = z.infer<typeof insertCandidateSchema>;
 export type Candidate = typeof candidatesTable.$inferSelect;
+
+export const candidateMcqScoresTable = pgTable("candidate_mcq_scores", {
+  id: serial("id").primaryKey(),
+  candidateId: integer("candidate_id").notNull(),
+  specialityId: integer("speciality_id").notNull(),
+  score: real("score").notNull(),
+  maxScore: integer("max_score").notNull().default(40),
+  enteredBy: integer("entered_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, (table) => [
+  uniqueIndex("candidate_mcq_scores_cand_spec_idx").on(table.candidateId, table.specialityId),
+]);
+export type CandidateMcqScore = typeof candidateMcqScoresTable.$inferSelect;

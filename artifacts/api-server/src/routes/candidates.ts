@@ -20,6 +20,7 @@ import {
   applicationSubmissionsTable,
   documentTemplatesTable,
   applicationsTable,
+  candidateMcqScoresTable,
 } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { sendOfferLetterEmail, sendOfferLetterWithAttachment, sendCallLetterWithAttachment } from "../lib/email";
@@ -42,6 +43,7 @@ import * as XLSX from "xlsx";
 import * as archiverPkg from "archiver";
 import { generateSubmissionPdfBuffer } from "./application-forms";
 import { generateApplicationPdfBuffer, appendApplicationToPdfDoc, stampLetterPageFooters } from "../lib/application-pdf";
+import { getSpecialityRubric, getMcqMaxForSpec, getVivaMaxForSpec } from "../lib/rubrics";
 
 function createZipArchive(options: any) {
   const pkg = archiverPkg as any;
@@ -65,6 +67,11 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
   const interviews = await db.select().from(interviewScoresTable).where(eq(interviewScoresTable.candidateId, c.id));
   const apps = await db.select().from(applicationsTable).where(eq(applicationsTable.candidateId, c.id));
   const batchMarks = await db.select().from(batchCandidatesTable).where(eq(batchCandidatesTable.candidateId, c.id));
+  const candMcqRows = await db.select().from(candidateMcqScoresTable).where(eq(candidateMcqScoresTable.candidateId, c.id));
+  const mcqScoresBySpec: Record<number, number> = {};
+  for (const r of candMcqRows) {
+    mcqScoresBySpec[r.specialityId] = Number(r.score);
+  }
   const mmPanelMembers = await db
     .select({ doctorId: interviewPanelMembersTable.doctorId })
     .from(interviewPanelMembersTable)
@@ -318,9 +325,13 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     }
   }
 
-  // Map applied specialities with existing interview scores (excluding Mind Matter entries)
+  // Map applied specialities with existing interview scores & per-speciality MCQ rubric metadata
   const appliedSpecialities = resolvedPrefs.map((p) => {
     const scoreEntry = vivaInterviews.find((i) => i.specialityId === p.specialityId);
+    const rubric = getSpecialityRubric(p.specialityName);
+    const specMcq = p.specialityId && mcqScoresBySpec[p.specialityId] !== undefined
+      ? mcqScoresBySpec[p.specialityId]!
+      : mcqScore;
     return {
       specialityId: p.specialityId,
       specialityName: p.specialityName,
@@ -330,6 +341,9 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
       remarks: scoreEntry ? scoreEntry.remarks : null,
       submittedAt: scoreEntry?.submittedAt ? scoreEntry.submittedAt.toISOString() : null,
       doctorId: scoreEntry ? scoreEntry.doctorId : null,
+      mcqScore: specMcq,
+      mcqMax: rubric.mcqMax,
+      vivaMax: rubric.vivaMax,
     };
   });
 
@@ -347,6 +361,7 @@ async function fullCandidate(c: typeof candidatesTable.$inferSelect) {
     absentReason: c.absentReason ?? null,
     absentMarkedAt: c.absentMarkedAt ? c.absentMarkedAt.toISOString() : null,
     mcqScore,
+    mcqScoresBySpec,
     psychometricScore,
     interviewScore,
     totalScore,
@@ -513,6 +528,7 @@ router.get("/candidates", requireAuth, async (req, res) => {
   let allAttempts: any[] = [];
   let allExams: any[] = [];
   let allBatchMarks: any[] = [];
+  let allMcqScoreRows: any[] = [];
   let mmDoctorIds = new Set<number>();
 
   if (candidates.length > 0) {
@@ -536,6 +552,7 @@ router.get("/candidates", requireAuth, async (req, res) => {
     allAttempts = await readDb.select().from(examAttemptsTable).where(inArray(examAttemptsTable.candidateId, candidateIds));
     allExams = await readDb.select().from(examsTable);
     allBatchMarks = await readDb.select().from(batchCandidatesTable).where(inArray(batchCandidatesTable.candidateId, candidateIds));
+    allMcqScoreRows = await readDb.select().from(candidateMcqScoresTable).where(inArray(candidateMcqScoresTable.candidateId, candidateIds));
     const mmMembers = await readDb
       .select({ doctorId: interviewPanelMembersTable.doctorId })
       .from(interviewPanelMembersTable)
@@ -583,6 +600,12 @@ router.get("/candidates", requireAuth, async (req, res) => {
   for (const b of allBatchMarks) {
     if (!batchByCandidate.has(b.candidateId)) batchByCandidate.set(b.candidateId, []);
     batchByCandidate.get(b.candidateId)!.push(b);
+  }
+
+  const mcqByCandidateSpec = new Map<number, Record<number, number>>();
+  for (const row of allMcqScoreRows) {
+    if (!mcqByCandidateSpec.has(row.candidateId)) mcqByCandidateSpec.set(row.candidateId, {});
+    mcqByCandidateSpec.get(row.candidateId)![row.specialityId] = Number(row.score);
   }
 
   const out = candidates.map((c) => {
@@ -704,6 +727,7 @@ router.get("/candidates", requireAuth, async (req, res) => {
       })),
       documents,
       mcqScore: mcqVal,
+      mcqScoresBySpec: mcqByCandidateSpec.get(c.id) ?? {},
       psychometricScore: psyVal,
       specialityScores,
       interviewScore: vivaVal,
@@ -1342,16 +1366,22 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
       targetDoctorId?: number | null;
     };
     
+    const targetSpecRow = specialityId
+      ? (await db.select().from(specialitiesTable).where(eq(specialitiesTable.id, specialityId)))[0]
+      : undefined;
+    const vivaMaxAllowed = targetSpecRow ? getVivaMaxForSpec(targetSpecRow.name) : 75;
+    const mcqMaxAllowed = targetSpecRow ? getMcqMaxForSpec(targetSpecRow.name) : 40;
+
     // Validations
     if (vivaScore !== undefined && vivaScore !== null) {
-      if (vivaScore < 0 || vivaScore > 50) {
-        res.status(400).json({ error: "VIVA score must be between 0 and 50." });
+      if (vivaScore < 0 || vivaScore > vivaMaxAllowed) {
+        res.status(400).json({ error: `VIVA score${targetSpecRow ? ` for ${targetSpecRow.name}` : ""} must be between 0 and ${vivaMaxAllowed}.` });
         return;
       }
     }
     if (mcqScore !== undefined && mcqScore !== null) {
-      if (mcqScore < 0 || mcqScore > 40) {
-        res.status(400).json({ error: "MCQ score must be between 0 and 40 (no negative marking)." });
+      if (mcqScore < 0 || mcqScore > mcqMaxAllowed) {
+        res.status(400).json({ error: `MCQ score${targetSpecRow ? ` for ${targetSpecRow.name}` : ""} must be between 0 and ${mcqMaxAllowed} (no negative marking).` });
         return;
       }
     }
@@ -1370,7 +1400,33 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
     }
 
     const update: Record<string, unknown> = {};
-    if (mcqScore !== undefined) update["mcqScore"] = mcqScore !== null ? String(mcqScore) : null;
+    if (mcqScore !== undefined) {
+      if (specialityId) {
+        if (mcqScore === null) {
+          await db.delete(candidateMcqScoresTable).where(
+            and(
+              eq(candidateMcqScoresTable.candidateId, id),
+              eq(candidateMcqScoresTable.specialityId, specialityId)
+            )
+          );
+        } else {
+          await db.execute(sql`
+            INSERT INTO candidate_mcq_scores (candidate_id, speciality_id, score, max_score, entered_by, updated_at)
+            VALUES (${id}, ${specialityId}, ${mcqScore}, ${mcqMaxAllowed}, ${req.user!.userId}, NOW())
+            ON CONFLICT (candidate_id, speciality_id)
+            DO UPDATE SET score = EXCLUDED.score, max_score = EXCLUDED.max_score, entered_by = EXCLUDED.entered_by, updated_at = NOW()
+          `);
+        }
+        const candPrefs = await db.select().from(candidatePreferencesTable)
+          .where(eq(candidatePreferencesTable.candidateId, id))
+          .orderBy(candidatePreferencesTable.preferenceOrder);
+        if (candPrefs.length <= 1 || candPrefs[0]?.specialityId === specialityId) {
+          update["mcqScore"] = mcqScore !== null ? String(mcqScore) : null;
+        }
+      } else {
+        update["mcqScore"] = mcqScore !== null ? String(mcqScore) : null;
+      }
+    }
     if (psychometricScore !== undefined) update["psychometricScore"] = psychometricScore !== null ? String(psychometricScore) : null;
     
     const [updated] = await db.update(candidatesTable).set(update).where(eq(candidatesTable.id, id)).returning();
@@ -1555,12 +1611,24 @@ router.patch("/candidates/:candidateId/marks", requireAuth, requireRole("super_a
   }
 });
 
-// Admin / Coordinator: Batch manual MCQ marks entry
+// Admin / Coordinator: Batch manual MCQ marks entry (supports per-speciality /25 and /40 MCQs)
 router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin", "program_admin", "central_exam_coordinator", "exam_coordinator"), async (req, res) => {
   try {
-    const { updates } = req.body as { updates: Array<{ candidateId: number; mcqScore: number | null }> };
+    const { updates } = req.body as { updates: Array<{ candidateId: number; specialityId?: number | null; mcqScore: number | null }> };
     if (!Array.isArray(updates) || updates.length === 0) {
       return res.status(400).json({ error: "Invalid updates array." });
+    }
+
+    const allSpecs = await db.select().from(specialitiesTable);
+    const specsMap = new Map(allSpecs.map((s) => [s.id, s]));
+    const targetCandidateIds = Array.from(new Set(updates.map((u) => Number(u.candidateId)).filter((n) => !isNaN(n) && n > 0)));
+    const allCandPrefs = targetCandidateIds.length > 0
+      ? await db.select().from(candidatePreferencesTable).where(inArray(candidatePreferencesTable.candidateId, targetCandidateIds))
+      : [];
+    const prefsByCand = new Map<number, typeof allCandPrefs>();
+    for (const p of allCandPrefs) {
+      if (!prefsByCand.has(p.candidateId)) prefsByCand.set(p.candidateId, []);
+      prefsByCand.get(p.candidateId)!.push(p);
     }
 
     const now = new Date();
@@ -1569,9 +1637,15 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
     let updatedCount = 0;
 
     for (const item of updates) {
+      const specId = item.specialityId ? Number(item.specialityId) : null;
+      const spec = specId ? specsMap.get(specId) : undefined;
+      const mcqMaxAllowed = spec ? getMcqMaxForSpec(spec.name) : 40;
+
       if (item.mcqScore !== null && item.mcqScore !== undefined) {
-        if (item.mcqScore < 0 || item.mcqScore > 40) {
-          return res.status(400).json({ error: `MCQ score for candidate #${item.candidateId} must be between 0 and 40 (no negative marking).` });
+        if (item.mcqScore < 0 || item.mcqScore > mcqMaxAllowed) {
+          return res.status(400).json({
+            error: `MCQ score for candidate #${item.candidateId}${spec ? ` (${spec.name})` : ""} must be between 0 and ${mcqMaxAllowed} (no negative marking).`,
+          });
         }
       }
 
@@ -1581,9 +1655,34 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
           return res.status(400).json({ error: `${cand.fullName} (${cand.candidateCode}) is marked Absent. Restore to Present (Super Admin) before entering MCQ marks.` });
         }
         const newScoreStr = item.mcqScore !== null && item.mcqScore !== undefined ? String(item.mcqScore) : null;
-        await db.update(candidatesTable)
-          .set({ mcqScore: newScoreStr, updatedAt: now })
-          .where(eq(candidatesTable.id, item.candidateId));
+
+        if (specId) {
+          if (item.mcqScore === null || item.mcqScore === undefined) {
+            await db.delete(candidateMcqScoresTable).where(
+              and(
+                eq(candidateMcqScoresTable.candidateId, item.candidateId),
+                eq(candidateMcqScoresTable.specialityId, specId)
+              )
+            );
+          } else {
+            await db.execute(sql`
+              INSERT INTO candidate_mcq_scores (candidate_id, speciality_id, score, max_score, entered_by, updated_at)
+              VALUES (${item.candidateId}, ${specId}, ${item.mcqScore}, ${mcqMaxAllowed}, ${userId}, NOW())
+              ON CONFLICT (candidate_id, speciality_id)
+              DO UPDATE SET score = EXCLUDED.score, max_score = EXCLUDED.max_score, entered_by = EXCLUDED.entered_by, updated_at = NOW()
+            `);
+          }
+          const candPrefs = (prefsByCand.get(item.candidateId) || []).sort((a, b) => a.preferenceOrder - b.preferenceOrder);
+          if (candPrefs.length <= 1 || candPrefs[0]?.specialityId === specId) {
+            await db.update(candidatesTable)
+              .set({ mcqScore: newScoreStr, updatedAt: now })
+              .where(eq(candidatesTable.id, item.candidateId));
+          }
+        } else {
+          await db.update(candidatesTable)
+            .set({ mcqScore: newScoreStr, updatedAt: now })
+            .where(eq(candidatesTable.id, item.candidateId));
+        }
 
         await db.execute(sql`
           UPDATE batch_candidates 
@@ -1591,18 +1690,16 @@ router.post("/candidates/batch-mcq-marks", requireAuth, requireRole("super_admin
           WHERE candidate_id = ${item.candidateId}
         `).catch(() => {});
 
-        if (String(cand.mcqScore) !== String(newScoreStr)) {
-          await db.insert(auditLogsTable).values({
-            userId,
-            userEmail: req.user!.email,
-            userName: (req.user as any)?.fullName || req.user!.email,
-            action: "MARK_MODIFY",
-            tableName: "candidates",
-            recordId: item.candidateId,
-            details: `Batch entered MCQ score for ${cand.fullName} (${cand.candidateCode}): ${newScoreStr ?? "Cleared"} (previous: ${cand.mcqScore ?? "None"})`,
-            ipAddress,
-          } as any).catch(() => {});
-        }
+        await db.insert(auditLogsTable).values({
+          userId,
+          userEmail: req.user!.email,
+          userName: (req.user as any)?.fullName || req.user!.email,
+          action: "MARK_MODIFY",
+          tableName: specId ? "candidate_mcq_scores" : "candidates",
+          recordId: item.candidateId,
+          details: `Batch entered${spec ? ` ${spec.name}` : ""} MCQ score for ${cand.fullName} (${cand.candidateCode}): ${newScoreStr ?? "Cleared"} (Max ${mcqMaxAllowed})`,
+          ipAddress,
+        } as any).catch(() => {});
         updatedCount++;
       }
     }
@@ -1757,11 +1854,20 @@ router.post("/candidates/:candidateId/doctor-marks", requireAuth, requireRole("s
       }
     }
 
-    // 2. Speciality Assessment & Remarks (one consensus panel score per speciality, max 50)
+    // 2. Speciality Assessment & Remarks (one consensus panel score per speciality: 60 or 75 max depending on speciality)
     if (Array.isArray(specialityScores) && specialityScores.length > 0) {
+      const allSpecsList = await db.select().from(specialitiesTable);
+      const specNameMap = new Map(allSpecsList.map((s) => [s.id, s.name]));
       for (const item of specialityScores) {
         if (bodySpecId && item.specialityId !== bodySpecId) continue;
+        const specName = specNameMap.get(item.specialityId);
+        const vivaMaxAllowed = getVivaMaxForSpec(specName);
         const hasScore = typeof item.score === "number" && !isNaN(item.score);
+        if (hasScore && (item.score! < 0 || item.score! > vivaMaxAllowed)) {
+          return res.status(400).json({
+            error: `Viva score for ${specName || "speciality"} must be between 0 and ${vivaMaxAllowed} marks.`,
+          });
+        }
         const existingAll = await db.select().from(interviewScoresTable).where(
           and(
             eq(interviewScoresTable.candidateId, candidateId),
@@ -1782,7 +1888,7 @@ router.post("/candidates/:candidateId/doctor-marks", requireAuth, requireRole("s
           continue;
         }
 
-        const scoreVal = Math.max(0, Math.min(50, item.score!));
+        const scoreVal = Math.max(0, Math.min(vivaMaxAllowed, item.score!));
         scoredSpecIds.push(item.specialityId);
 
         if (existing.length > 0) {
@@ -2097,7 +2203,7 @@ async function buildSpecialityAttendanceGroups(req: any): Promise<{
   const candIds = filteredCandidates.map((c) => c.id);
   const emails = filteredCandidates.map((c) => c.email.toLowerCase().trim()).filter(Boolean);
 
-  const [allPrefs, allApps, allSubs, allScores, allAttempts, allExams, allBatchMarks, mmMembers] = await Promise.all([
+  const [allPrefs, allApps, allSubs, allScores, allAttempts, allExams, allBatchMarks, mmMembers, allMcqScores] = await Promise.all([
     readDb.select().from(candidatePreferencesTable).where(inArray(candidatePreferencesTable.candidateId, candIds)),
     readDb.select().from(applicationsTable).where(inArray(applicationsTable.candidateId, candIds)),
     emails.length > 0
@@ -2117,7 +2223,13 @@ async function buildSpecialityAttendanceGroups(req: any): Promise<{
       .from(interviewPanelMembersTable)
       .innerJoin(interviewPanelsTable, eq(interviewPanelMembersTable.panelId, interviewPanelsTable.id))
       .where(eq(interviewPanelsTable.isMindMatter, true)),
+    readDb.select().from(candidateMcqScoresTable).where(inArray(candidateMcqScoresTable.candidateId, candIds)),
   ]);
+
+  const mcqSpecMap = new Map<string, number>();
+  for (const r of allMcqScores) {
+    mcqSpecMap.set(`${r.candidateId}:${r.specialityId}`, Number(r.score));
+  }
 
   const mmDoctorIds = new Set(mmMembers.map((m) => m.doctorId));
   const examsMap = new Map(allExams.map((e) => [e.id, e]));
@@ -2206,6 +2318,7 @@ async function buildSpecialityAttendanceGroups(req: any): Promise<{
       if (!grp) continue;
       const app = apps.find((a) => a.specialityId === specId);
       const specViva = vivaScores.find((v) => v.specialityId === specId);
+      const specMcq = mcqSpecMap.get(`${c.id}:${specId}`);
       grp.rows.push({
         candidateId: c.id,
         candidateCode: c.candidateCode,
@@ -2217,7 +2330,7 @@ async function buildSpecialityAttendanceGroups(req: any): Promise<{
         college: sub?.medicalCollege || c.collegeName || null,
         preferenceOrder: prefOrder,
         allSpecialities: allSpecialities.length > 0 ? allSpecialities : [grp.specialityName],
-        mcqScore,
+        mcqScore: specMcq !== undefined ? specMcq : mcqScore,
         psychometricScore,
         vivaScore: specViva ? specViva.score : null,
         status: app?.status || c.status,
@@ -2986,6 +3099,8 @@ router.get(["/candidates/:id/summary-pdf", "/candidates/:id/application-pdf", "/
     const [form] = sub ? await db.select().from(applicationFormsTable).where(eq(applicationFormsTable.id, sub.formId)) : [null];
     const [program] = form ? await db.select().from(programsTable).where(eq(programsTable.id, form.programId)) : [null];
 
+    const firstSpecName = full.appliedSpecialities?.[0]?.specialityName ?? null;
+    const summaryRubric = getSpecialityRubric(firstSpecName);
     const pdfBuffer = await generateApplicationPdfBuffer({
       sub,
       form,
@@ -2997,6 +3112,8 @@ router.get(["/candidates/:id/summary-pdf", "/candidates/:id/application-pdf", "/
         psychometric: full.psychometricScore,
         specialityTotal: full.interviewScore,
         total110: full.totalScore,
+        mcqMax: summaryRubric.mcqMax,
+        vivaMax: summaryRubric.vivaMax,
       },
     });
 

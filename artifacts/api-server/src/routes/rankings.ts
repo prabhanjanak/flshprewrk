@@ -10,6 +10,7 @@ import {
 } from "@workspace/db";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { computeScoresForProgram, getSpecialitySegment } from "../lib/scoring";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "../lib/rubrics";
 import { generateRankSheetPdf, type SpecialityRankSheetGroup } from "../lib/attendance-and-ranks";
 import * as XLSX from "xlsx";
 
@@ -260,11 +261,19 @@ router.get(
           ? (s.specialityEnabledDoctorCount[filters.specFilter] ?? 0)
           : (topSpecId ? (s.specialityEnabledDoctorCount[topSpecId] ?? 0) : 0);
 
+        const activeMcq = filters.specFilter
+          ? (s.specialityMcqScores?.[filters.specFilter] ?? s.mcqScore)
+          : (topSpecId ? (s.specialityMcqScores?.[topSpecId] ?? s.mcqScore) : s.mcqScore);
+        const activeRubric = getSpecialityRubric(topSpec?.name);
+
         return {
           candidateId: s.candidateId,
           candidateCode: s.candidateCode,
           fullName: s.fullName,
-          mcqScore: s.mcqScore,
+          mcqScore: activeMcq,
+          mcqMax: activeRubric.mcqMax,
+          vivaMax: activeRubric.vivaMax,
+          totalMax: FELLOWSHIP_TOTAL_MAX,
           psychometricScore: s.psychometricScore,
           interviewScore: filters.specFilter ? (s.specialityInterviewScores[filters.specFilter] ?? 0) : s.interviewScore,
           totalScore: filters.specFilter ? (s.specialityScores[filters.specFilter] ?? 0) : s.totalScore,
@@ -275,12 +284,17 @@ router.get(
           appliedSpecialityNames: s.preferenceSpecIds.map((id) => allSpecs.find((sp) => sp.id === id)?.name).filter(Boolean),
           specialityBreakdown: s.preferenceSpecIds.map((id) => {
             const sp = allSpecs.find((x) => x.id === id);
+            const r = getSpecialityRubric(sp?.name);
             return {
               specialityId: id,
               specialityName: sp?.name ?? "",
               specialityCode: sp?.code ?? "",
+              mcqScore: s.specialityMcqScores?.[id] ?? s.mcqScore,
+              mcqMax: r.mcqMax,
+              vivaMax: r.vivaMax,
               vivaScore: s.specialityInterviewScores[id] ?? 0,
               totalScore: s.specialityScores[id] ?? 0,
+              totalMax: r.totalMax,
               rank: s.specialityRanks[id] ?? null,
               vivaStatus: s.specialityVivaStatus[id] ?? "pending",
             };
@@ -357,6 +371,8 @@ router.get(
           const rank = isPending ? "Pending" : (s.specialityRanks[spec.id] ?? "Pending");
           const totalScore = s.specialityScores[spec.id] ?? 0;
           const intScore = s.specialityInterviewScores[spec.id] ?? 0;
+          const specMcq = s.specialityMcqScores?.[spec.id] ?? s.mcqScore;
+          const rubric = getSpecialityRubric(spec.name);
           const cand = candMap.get(s.candidateId);
           const otherSpecs = s.preferenceSpecIds
             .filter((id) => id !== spec.id)
@@ -370,10 +386,12 @@ router.get(
             "Student Name": s.fullName,
             "Speciality": spec.name,
             "Other Applied Specialities": otherSpecs || "—",
-            "MCQ (/40)": Number(s.mcqScore.toFixed(1)),
+            "MCQ Score": Number(specMcq.toFixed(1)),
+            "MCQ Max": rubric.mcqMax,
             "Mind Matters (/10)": Number(s.psychometricScore.toFixed(1)),
-            "Doctor Viva (/50)": isPending ? "Pending" : Number(intScore.toFixed(1)),
-            "Total (/100)": Number(totalScore.toFixed(2)),
+            "Doctor Viva": isPending ? "Pending" : Number(intScore.toFixed(1)),
+            "Viva Max": rubric.vivaMax,
+            "Total (/110)": Number(totalScore.toFixed(2)),
             "Status": cand?.status || "approved",
             "Allocated Unit": cand?.unitId ? (unitMap.get(cand.unitId) || "—") : "—",
           };
@@ -484,7 +502,7 @@ router.get(
                 fullName: s.fullName,
                 qualification: qual,
                 otherSpecialities: otherSpecs,
-                mcqScore: s.mcqScore,
+                mcqScore: s.specialityMcqScores?.[spec.id] ?? s.mcqScore,
                 psychometricScore: s.psychometricScore,
                 vivaScore: isPending ? null : (s.specialityInterviewScores[spec.id] ?? null),
                 totalScore: s.specialityScores[spec.id] ?? null,

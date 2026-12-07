@@ -11,8 +11,10 @@ import {
   globalSettingsTable,
   applicationSubmissionsTable,
   vivaScoreOverridesTable,
+  candidateMcqScoresTable,
 } from "@workspace/db";
 import { eq, inArray, or, sql } from "drizzle-orm";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX, type SpecialityRubric } from "./rubrics";
 
 export type CandidateScore = {
   candidateId: number;
@@ -25,8 +27,10 @@ export type CandidateScore = {
   preferenceSpecIds: number[];
   overallRank: number;
   specialityRanks: Record<number, number>; // specialityId -> rank
-  specialityScores: Record<number, number>; // specialityId -> score
-  specialityInterviewScores: Record<number, number>; // specialityId -> average interview score
+  specialityScores: Record<number, number>; // specialityId -> total score (/110)
+  specialityMcqScores: Record<number, number>; // specialityId -> MCQ score (/25 or /40)
+  specialityInterviewScores: Record<number, number>; // specialityId -> average interview score (/60 or /75)
+  specialityRubrics: Record<number, SpecialityRubric>;
   specialityVivaStatus: Record<number, "complete" | "pending" | "override">; // specialityId -> status
   specialityEnabledDoctorCount: Record<number, number>; // specialityId -> count
   segmentRanks: Record<string, number>; // segmentName -> rank
@@ -73,6 +77,11 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
   const interviews = await readDb.select().from(interviewScoresTable).where(inArray(interviewScoresTable.candidateId, activeCandIds));
   const overrides = await readDb.select().from(vivaScoreOverridesTable).where(inArray(vivaScoreOverridesTable.candidateId, activeCandIds));
   const batchMarks = await readDb.select().from(batchCandidatesTable).where(inArray(batchCandidatesTable.candidateId, activeCandIds));
+  const specMcqRows = await readDb.select().from(candidateMcqScoresTable).where(inArray(candidateMcqScoresTable.candidateId, activeCandIds));
+  const mcqByCandAndSpec = new Map<string, number>();
+  for (const r of specMcqRows) {
+    mcqByCandAndSpec.set(`${r.candidateId}:${r.specialityId}`, Number(r.score));
+  }
   
   const emails = candidates.map(c => c.email.toLowerCase().trim()).filter(Boolean);
   const submissions = emails.length > 0 
@@ -234,16 +243,29 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
     }
 
     const specialityScores: Record<number, number> = {};
+    const specialityMcqScores: Record<number, number> = {};
     const specialityInterviewScores: Record<number, number> = {};
+    const specialityRubrics: Record<number, SpecialityRubric> = {};
     const specialityVivaStatus: Record<number, "complete" | "pending" | "override"> = {};
     const specialityEnabledDoctorCount: Record<number, number> = {};
 
     let maxTotalScore = 0;
     let maxInterviewScore = 0;
+    let primaryMcqScore = mcqScore;
 
     for (const p of candPrefs) {
       const spec = specs.find(s => s.id === p.specialityId);
       if (!spec) continue;
+      const rubric = getSpecialityRubric(spec.name);
+      specialityRubrics[p.specialityId] = rubric;
+      const perSpecMcq = mcqByCandAndSpec.get(`${c.id}:${p.specialityId}`);
+      const effectiveSpecMcq = perSpecMcq !== undefined
+        ? perSpecMcq
+        : Math.min(mcqScore, rubric.mcqMax);
+      specialityMcqScores[p.specialityId] = effectiveSpecMcq;
+      if (p.preferenceOrder === 1 || primaryMcqScore === 0) {
+        primaryMcqScore = effectiveSpecMcq;
+      }
 
       let locations: string[] = [];
       let rawLocVal: any = null;
@@ -310,8 +332,8 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
         }
       }
 
-      // Sum raw scores directly to get final total score (MCQ 40 + Mind Matters 10 + Viva 50 = 100)
-      const specTotalScore = mcqScore + psychoScore + avgInterview;
+      // Sum raw scores directly to get final total score (Retina/Anterior4: 40+60+10=110; IOL/Phaco: 25+75+10=110)
+      const specTotalScore = effectiveSpecMcq + psychoScore + avgInterview;
 
       specialityScores[p.specialityId] = specTotalScore;
       specialityInterviewScores[p.specialityId] = avgInterview;
@@ -326,14 +348,16 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
 
     const anyVivaCompleted = Object.values(specialityVivaStatus).some((st) => st !== "pending");
     if (!anyVivaCompleted) {
-      maxTotalScore = mcqScore + psychoScore;
+      const firstSpecId = candPrefs[0]?.specialityId;
+      const fallbackMcq = firstSpecId && specialityMcqScores[firstSpecId] !== undefined ? specialityMcqScores[firstSpecId] : mcqScore;
+      maxTotalScore = fallbackMcq + psychoScore;
     }
 
     result.push({
       candidateId: c.id,
       candidateCode: c.candidateCode,
       fullName: c.fullName,
-      mcqScore,
+      mcqScore: primaryMcqScore,
       psychometricScore: psychoScore,
       interviewScore: maxInterviewScore,
       totalScore: maxTotalScore,
@@ -341,7 +365,9 @@ export async function computeScoresForProgram(programId: number, isMock?: boolea
       overallRank: 0,
       specialityRanks: {},
       specialityScores,
+      specialityMcqScores,
       specialityInterviewScores,
+      specialityRubrics,
       specialityVivaStatus,
       specialityEnabledDoctorCount,
       segmentRanks: {},

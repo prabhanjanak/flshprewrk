@@ -13,6 +13,7 @@ import {
   parseSurgicalExperience,
   parseDiagnosticSkills,
 } from "./utils";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "./rubrics";
 
 export interface ApplicationPdfScoreBreakdownItem {
   panelName?: string | null;
@@ -27,6 +28,9 @@ export interface ApplicationPdfScoreData {
   psychometric?: string | number | null;
   specialityTotal?: number | null;
   total110?: number | null;
+  mcqMax?: number;
+  vivaMax?: number;
+  totalMax?: number;
   breakdown?: ApplicationPdfScoreBreakdownItem[];
 }
 
@@ -959,7 +963,12 @@ export async function appendApplicationToPdfDoc(
     const mcqNum = mcqScore != null && !isNaN(Number(mcqScore)) ? Number(mcqScore) : null;
     const psychNum = psychScore != null && !isNaN(Number(psychScore)) ? Number(psychScore) : null;
     const specNum = specScore != null && !isNaN(Number(specScore)) ? Number(specScore) : null;
-    const computed100 =
+    const firstNonMmSpec = scores?.breakdown?.find((b) => !b.isMindMatter && b.specialityName)?.specialityName;
+    const pdfRubric = getSpecialityRubric(firstNonMmSpec ?? candidate?.specializations?.[0] ?? null);
+    const mcqMax = scores?.mcqMax ?? pdfRubric.mcqMax;
+    const vivaMax = scores?.vivaMax ?? pdfRubric.vivaMax;
+    const totalMax = scores?.totalMax ?? FELLOWSHIP_TOTAL_MAX;
+    const computed110 =
       scores?.total110 != null
         ? Number(scores.total110)
         : (mcqNum ?? 0) + (psychNum ?? 0) + (specNum ?? 0);
@@ -967,10 +976,10 @@ export async function appendApplicationToPdfDoc(
     ensureSpace(38);
     const boxW = (CONTENT_WIDTH - 18) / 4; // 130.5 each
     const scoreBoxes = [
-      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / 40` : "— / 40", bg: COLORS.bgLight, fg: COLORS.slate900 },
+      { label: "MCQ ENTRANCE", val: mcqNum !== null ? `${mcqNum.toFixed(1).replace(/\.0$/, "")} / ${mcqMax}` : `— / ${mcqMax}`, bg: COLORS.bgLight, fg: COLORS.slate900 },
       { label: "MIND MATTERS", val: psychNum !== null ? `${psychNum.toFixed(1).replace(/\.0$/, "")} / 10` : "— / 10", bg: COLORS.bgLight, fg: COLORS.slate900 },
-      { label: "SPECIALITY VIVA", val: specNum !== null ? `${specNum.toFixed(1).replace(/\.0$/, "")} / 50` : "— / 50", bg: COLORS.bgLight, fg: COLORS.slate900 },
-      { label: "AGGREGATE SCORE", val: `${computed100.toFixed(1).replace(/\.0$/, "")} / 100`, bg: COLORS.amberLight, fg: COLORS.amber },
+      { label: "SPECIALITY VIVA", val: specNum !== null ? `${specNum.toFixed(1).replace(/\.0$/, "")} / ${vivaMax}` : `— / ${vivaMax}`, bg: COLORS.bgLight, fg: COLORS.slate900 },
+      { label: "AGGREGATE SCORE", val: `${computed110.toFixed(1).replace(/\.0$/, "")} / ${totalMax}`, bg: COLORS.amberLight, fg: COLORS.amber },
     ];
     scoreBoxes.forEach((sb, idx) => {
       const bx = PAGE_LEFT + idx * (boxW + 6);
@@ -987,10 +996,11 @@ export async function appendApplicationToPdfDoc(
 
     if (scores?.breakdown && scores.breakdown.length > 0) {
       for (const b of scores.breakdown) {
+        const bVivaMax = getSpecialityRubric(b.specialityName ?? null).vivaMax;
         drawKvGrid([
           {
             label: b.isMindMatter ? `Mind Matters Panel — ${b.panelName || "Panel"}` : `${b.specialityName || "Speciality"} Panel — ${b.panelName || "Panel"}`,
-            value: `Score: ${b.score ?? "—"}${b.isMindMatter ? " / 10" : " / 50"}${b.remarks ? `   |   Remarks: ${b.remarks}` : ""}`,
+            value: `Score: ${b.score ?? "—"}${b.isMindMatter ? " / 10" : ` / ${bVivaMax}`}${b.remarks ? `   |   Remarks: ${b.remarks}` : ""}`,
             fullWidth: true,
           },
         ]);

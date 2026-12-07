@@ -24,6 +24,7 @@ import { CandidateExamDialog } from "../components/CandidateExamDialog";
 import { SeatMatrixModal } from "../components/SeatMatrixModal";
 import { McqMarksTab } from "../components/McqMarksTab";
 import { MarksBreakdownTab } from "../components/MarksBreakdownTab";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "../lib/rubrics";
 
 interface DoctorRow {
   doctorId: number; doctorName: string; doctorEmail: string;
@@ -54,6 +55,10 @@ interface DoctorAssignment {
   id: number; candidateId: number; candidateCode: string; candidateName: string;
   isAbsent?: boolean;
   mcqScore?: number | null;
+  mcqScoresBySpec?: Record<number, number>;
+  mcqMax?: number;
+  vivaMax?: number;
+  totalMax?: number;
   status: string; scheduledAt: string | null;
   existingScore: { id: number; score: number; remarks: string | null; submittedAt: string } | null;
   batchId?: number;
@@ -213,7 +218,8 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
       }),
     onSuccess: (_data, variables) => {
       const panelType = isMindMatterDoctor ? "Mind Matter" : "VIVA";
-      const maxVal = isMindMatterDoctor ? 10 : 50;
+      const activeSpecNameForToast = scoreOpen?.specialityName ?? dossierOpen?.specialityName ?? myStatus?.specialityName;
+      const maxVal = isMindMatterDoctor ? 10 : getSpecialityRubric(activeSpecNameForToast).vivaMax;
       const candidateName = scoreOpen?.candidateName ?? dossierOpen?.candidateName ?? "Candidate";
       toast({ title: `${panelType} Score Saved`, description: `${candidateName} — ${variables.score}/${maxVal} recorded successfully.` });
       qc.invalidateQueries({ queryKey: ["doctor-assignments"] });
@@ -356,7 +362,14 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
               Specialty Interview Panel — Consensus Score Entry
             </p>
             <p className="text-[11px] text-indigo-800 font-medium mt-0.5 leading-relaxed">
-              Doctors on this panel interview candidates together. <strong>One doctor enters the single consensus mark (Max 50)</strong> on behalf of the panel. No multi-doctor averaging is needed. Click &ldquo;Examine &amp; Score&rdquo; to view the candidate&rsquo;s prominent photograph and complete credentials.
+              {(() => {
+                const panelVivaMax = getSpecialityRubric(myStatus?.specialityName).vivaMax;
+                return (
+                  <>
+                    Doctors on this panel interview candidates together. <strong>One doctor enters the single consensus mark (Max {panelVivaMax})</strong> on behalf of the panel. No multi-doctor averaging is needed. Click &ldquo;Examine &amp; Score&rdquo; to view the candidate&rsquo;s prominent photograph and complete credentials.
+                  </>
+                );
+              })()}
             </p>
           </div>
         </div>
@@ -384,7 +397,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                   : "bg-slate-100 text-slate-800 border-slate-350"
               }`}>
                 {myStatus?.marksEntryEnabled 
-                  ? "VIVA Panel — Score Entry Enabled (Max 50 Marks)" 
+                  ? `VIVA Panel — Score Entry Enabled (Max ${getSpecialityRubric(myStatus?.specialityName).vivaMax} Marks)` 
                   : "VIVA Panel — View Only"}
               </Badge>
             )}
@@ -479,7 +492,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                   <tr>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Candidate</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Code</th>
-                    <th className="text-left px-4 py-3 font-medium text-muted-foreground">MCQ (/40)</th>
+                    <th className="text-left px-4 py-3 font-medium text-muted-foreground">MCQ</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Scheduled</th>
                     <th className="text-left px-4 py-3 font-medium text-muted-foreground">Score Status</th>
                     <th className="text-right px-4 py-3 font-medium text-muted-foreground">Action</th>
@@ -532,7 +545,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                       <td className="px-4 py-3">
                         {a.mcqScore !== null && a.mcqScore !== undefined ? (
                           <Badge className="bg-sky-50 text-sky-800 border border-sky-200 text-[11px] font-black font-mono">
-                            {a.mcqScore} / 40
+                            {a.mcqScore} / {a.mcqMax ?? getSpecialityRubric(a.specialityName ?? myStatus?.specialityName).mcqMax}
                           </Badge>
                         ) : (
                           <span className="text-xs text-muted-foreground font-mono">—</span>
@@ -548,7 +561,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                           </Badge>
                         ) : a.existingScore ? (
                           <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 text-[10px] font-black font-mono">
-                            Score: {a.existingScore.score} / {isMindMatterDoctor ? 10 : 50}
+                            Score: {a.existingScore.score} / {isMindMatterDoctor ? 10 : (a.vivaMax ?? getSpecialityRubric(a.specialityName ?? myStatus?.specialityName).vivaMax)}
                           </Badge>
                         ) : (
                           <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-800 border-amber-300 font-bold">
@@ -630,12 +643,18 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
         <Dialog open={!!scoreOpen} onOpenChange={(o) => { if (!o) { setScoreOpen(null); setScore(""); setRemarks(""); } }}>
           <DialogContent className="max-w-md rounded-3xl border-none shadow-2xl p-0 overflow-hidden bg-white">
             {(() => {
-              const maxVal = isMindMatterDoctor ? 10 : 50;
+              const rubric = getSpecialityRubric(scoreOpen?.specialityName ?? myStatus?.specialityName);
+              const maxVal = isMindMatterDoctor ? 10 : (scoreOpen?.vivaMax ?? rubric.vivaMax);
               const titleText = isMindMatterDoctor ? "Mind Matter Score" : "VIVA Score";
-              const subText = isMindMatterDoctor ? "Maximum 10 marks · Mind Matter Panel" : "Maximum 50 marks · VIVA Panel";
+              const subText = isMindMatterDoctor ? "Maximum 10 marks · Mind Matter Panel" : `Maximum ${maxVal} marks · VIVA Panel`;
               const headerBg = isMindMatterDoctor ? "bg-amber-700" : "bg-indigo-700";
               const headerStarColor = isMindMatterDoctor ? "text-amber-300" : "text-indigo-300";
               const saveBtnBg = isMindMatterDoctor ? "bg-amber-700 hover:bg-amber-800" : "bg-indigo-700 hover:bg-indigo-800";
+              const quickPresets = isMindMatterDoctor
+                ? [6, 7, 8, 9, 10]
+                : maxVal >= 75
+                  ? [50, 55, 60, 68, 75]
+                  : [35, 42, 48, 54, 60];
               
               return (
                 <>
@@ -698,7 +717,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                         ))}
                       </div>
                       <div className="grid grid-cols-5 gap-1.5 pt-1">
-                        {(isMindMatterDoctor ? [6, 7, 8, 9, 10] : [30, 35, 40, 45, 50]).map((preset) => (
+                        {quickPresets.map((preset) => (
                           <button
                             key={preset}
                             type="button"
@@ -766,7 +785,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                 )}
                 {(candDetails?.mcqScore != null || dossierOpen?.mcqScore != null) && (
                   <Badge className="text-[10px] font-black font-mono text-sky-100 bg-sky-600/30 border border-sky-400/40 h-6 px-3">
-                    MCQ: {candDetails?.mcqScore ?? dossierOpen?.mcqScore} / 40
+                    MCQ: {dossierOpen?.mcqScore ?? candDetails?.mcqScore} / {dossierOpen?.mcqMax ?? getSpecialityRubric(dossierOpen?.specialityName ?? myStatus?.specialityName).mcqMax}
                   </Badge>
                 )}
               </div>
@@ -911,7 +930,13 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
 
                 {/* 4. Score Entry — generalized for both VIVA and Mind Matter panel doctors */}
                 {(() => {
-                  const maxVal = isMindMatterDoctor ? 10 : 50;
+                  const dossierRubric = getSpecialityRubric(dossierOpen?.specialityName ?? myStatus?.specialityName);
+                  const maxVal = isMindMatterDoctor ? 10 : (dossierOpen?.vivaMax ?? dossierRubric.vivaMax);
+                  const dossierPresets = isMindMatterDoctor
+                    ? [6, 7, 8, 9, 10]
+                    : maxVal >= 75
+                      ? [50, 55, 60, 68, 75]
+                      : [35, 42, 48, 54, 60];
                   const scoreLabel = isMindMatterDoctor ? "Mind Matter Score" : "VIVA Score";
                   const borderColor = isMindMatterDoctor ? "border-amber-300" : "border-emerald-300";
                   const bgColor = isMindMatterDoctor ? "bg-amber-50" : "bg-emerald-50";
@@ -990,7 +1015,7 @@ export function DoctorView({ toast, qc }: { toast: ReturnType<typeof import("../
                             ))}
                           </div>
                           <div className="grid grid-cols-5 gap-1.5">
-                            {(isMindMatterDoctor ? [6, 7, 8, 9, 10] : [30, 35, 40, 45, 50]).map((preset) => (
+                            {dossierPresets.map((preset) => (
                               <button
                                 key={preset}
                                 type="button"
@@ -2926,10 +2951,10 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                   <tr className="border-b border-slate-100 bg-slate-50/40 text-slate-455 text-[10px] font-black uppercase tracking-widest">
                     <th className="text-left px-6 py-3.5 font-black">Candidate</th>
                     <th className="text-center px-4 py-3.5 font-black w-24">Code</th>
-                    <th className="text-right px-4 py-3.5 font-black w-28">MCQ (Max 40)</th>
-                    <th className="text-right px-4 py-3.5 font-black w-36">VIVA (Max 50)</th>
+                    <th className="text-right px-4 py-3.5 font-black w-28">MCQ</th>
+                    <th className="text-right px-4 py-3.5 font-black w-36">VIVA</th>
                     <th className="text-right px-4 py-3.5 font-black w-36">Mind Matter (Max 10)</th>
-                    <th className="text-right px-6 py-3.5 font-black w-32">Total (Max 100)</th>
+                    <th className="text-right px-6 py-3.5 font-black w-32">Total (Max {FELLOWSHIP_TOTAL_MAX})</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700 font-semibold animate-in fade-in duration-300">
@@ -2976,10 +3001,16 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                       ? latestMmScore
                       : (c.psychometricScore !== null && c.psychometricScore !== undefined ? Number(c.psychometricScore) : null);
 
-                    const mcqScore = c.mcqScore !== null && c.mcqScore !== undefined ? Number(c.mcqScore) : null;
+                    const fallbackMcqScore = c.mcqScore !== null && c.mcqScore !== undefined ? Number(c.mcqScore) : null;
 
                     return visibleRows.map((rowSpec, rowIdx) => {
                       const currentSpecId = rowSpec.specId;
+                      const rowRubric = getSpecialityRubric(rowSpec.specName);
+                      const perSpecMcq = currentSpecId && c.mcqScoresBySpec?.[currentSpecId] !== undefined
+                        ? Number(c.mcqScoresBySpec[currentSpecId])
+                        : undefined;
+                      const rowMcqScore = perSpecMcq !== undefined ? perSpecMcq : fallbackMcqScore;
+
                       // VIVA scores belong strictly to this row's speciality
                       const candidateVivaScores = scores
                         .filter(s =>
@@ -2996,8 +3027,8 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                         ? Number(candidateVivaScores[candidateVivaScores.length - 1].score)
                         : specScoreFromCandidate;
 
-                      const totalScore = (mcqScore !== null || avgViva !== null || mindMatterScore !== null)
-                        ? (mcqScore ?? 0) + (avgViva ?? 0) + (mindMatterScore ?? 0)
+                      const totalScore = (rowMcqScore !== null || avgViva !== null || mindMatterScore !== null)
+                        ? (rowMcqScore ?? 0) + (avgViva ?? 0) + (mindMatterScore ?? 0)
                         : null;
 
                       return (
@@ -3010,7 +3041,7 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                                   variant="outline"
                                   className="text-[9px] font-black uppercase px-2 py-0.5 tracking-wider bg-indigo-50 border-indigo-200 text-indigo-700 rounded-md"
                                 >
-                                  {rowSpec.specName}
+                                  {rowSpec.specName} (MCQ /{rowRubric.mcqMax} · Viva /{rowRubric.vivaMax})
                                 </Badge>
                                 {rowSpecialities.length > 1 && (
                                   <span className="text-[10px] font-semibold text-slate-400">
@@ -3027,11 +3058,15 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                           </td>
                           <td className="px-4 py-4 text-right">
                             <EditableCell
-                              value={mcqScore}
-                              max={40}
+                              value={rowMcqScore}
+                              max={rowRubric.mcqMax}
                               canEdit={canEdit}
                               onSave={async (val) => {
-                                await updateScoreMutation.mutateAsync({ candidateId: c.id, mcqScore: val });
+                                await updateScoreMutation.mutateAsync({
+                                  candidateId: c.id,
+                                  mcqScore: val,
+                                  specialityId: currentSpecId ?? null,
+                                });
                               }}
                             />
                           </td>
@@ -3039,7 +3074,7 @@ function MarkSheetTab({ specialities, candidates, scores, isCEC, toast, doctors,
                             <div className="flex flex-col items-end gap-1">
                               <EditableCell
                                 value={avgViva}
-                                max={50}
+                                max={rowRubric.vivaMax}
                                 canEdit={canEdit}
                                 onSave={async (val) => {
                                   await updateScoreMutation.mutateAsync({
@@ -3174,7 +3209,7 @@ function VivaScoresDialog({
   );
 
   const isMMPanel = panels.some(p => p.specialityId === specialityId && p.isMindMatter === true);
-  const maxVal = isMMPanel ? 10 : 50;
+  const maxVal = isMMPanel ? 10 : getSpecialityRubric(specialityName).vivaMax;
 
   // Set up temporary scores state for editing inputs
   useEffect(() => {

@@ -31,9 +31,9 @@ export default function McqMarksPage() {
               <Sparkles className="h-4 w-4" />
               <span>Admin &amp; Super Admin Portal</span>
             </div>
-            <h1 className="text-2xl md:text-3xl font-black tracking-tight">MCQ Marks Entry (Max 40 Marks)</h1>
+            <h1 className="text-2xl md:text-3xl font-black tracking-tight">MCQ Marks Entry (25 / 40 Marks)</h1>
             <p className="text-blue-100/80 text-xs md:text-sm max-w-2xl">
-              Enter manual written MCQ scores out of 40 marks (no negative marking). Use the speciality tabs below for separate speciality-wise lists.
+              Enter written MCQ scores per speciality (no negative marking): <strong>Max 25</strong> for IOL &amp; Phaco Refractive; <strong>Max 40</strong> for VR, MR, Cornea, Glaucoma, Pediatric &amp; Oculoplasty. Each speciality paper is stored independently.
             </p>
           </div>
         </div>

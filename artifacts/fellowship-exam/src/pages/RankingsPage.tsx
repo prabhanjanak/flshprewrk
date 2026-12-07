@@ -16,6 +16,7 @@ import {
   User, CheckCircle2, ChevronRight, Filter
 } from "lucide-react";
 import { CandidateExamDialog } from "../components/CandidateExamDialog";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "../lib/rubrics";
 
 interface Program { id: number; name: string; code: string; academicYear: string; }
 interface Speciality { id: number; programId: number; name: string; code: string; seats: number; }
@@ -575,10 +576,10 @@ export default function RankingsPage() {
                   <th className="px-4 py-3.5 text-left w-20">Rank</th>
                   <th className="px-4 py-3.5 text-left">Candidate Dossier</th>
                   <th className="px-3 py-3.5 text-left">Specialization</th>
-                  <th className="px-3 py-3.5 text-center w-24">MCQ (/40)</th>
+                  <th className="px-3 py-3.5 text-center w-24">MCQ</th>
                   <th className="px-3 py-3.5 text-center w-28">Mind Matter (/10)</th>
-                  <th className="px-3 py-3.5 text-center w-28">Doctor Viva (/50)</th>
-                  <th className="px-3 py-3.5 text-center w-28">Total (/100)</th>
+                  <th className="px-3 py-3.5 text-center w-28">Doctor Viva</th>
+                  <th className="px-3 py-3.5 text-center w-28">Total (/{FELLOWSHIP_TOTAL_MAX})</th>
                   <th className="px-3 py-3.5 text-left">Status & Unit</th>
                   <th className="px-4 py-3.5 text-right w-48">Actions</th>
                 </tr>
@@ -660,9 +661,19 @@ export default function RankingsPage() {
                         )}
                       </td>
 
-                      {/* MCQ Score (/50) */}
+                      {/* MCQ Score (/25 or /40) */}
                       <td className="px-3 py-4 text-center font-mono font-bold text-slate-800">
-                        {Number(r.mcqScore ?? 0).toFixed(1)}
+                        {(() => {
+                          const rowRubric = getSpecialityRubric(
+                            selectedSpeciality !== "all" ? currentSpecName : (r.topPreference || currentSpecName)
+                          );
+                          return (
+                            <>
+                              {Number(r.mcqScore ?? 0).toFixed(1)}
+                              <span className="text-[10px] font-normal text-slate-400">/{rowRubric.mcqMax}</span>
+                            </>
+                          );
+                        })()}
                       </td>
 
                       {/* Mind Matters (/10) */}
@@ -672,16 +683,24 @@ export default function RankingsPage() {
                         </span>
                       </td>
 
-                      {/* Doctor Viva (/50) */}
+                      {/* Doctor Viva (/60 or /75) */}
                       <td className="px-3 py-4 text-center">
                         {r.isPendingViva || r.vivaStatus === "pending" ? (
                           <Badge variant="outline" className="text-[10px] font-bold text-slate-500 border-slate-300 bg-slate-50">
                             Pending
                           </Badge>
                         ) : (
-                          <span className="font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
-                            {Number(r.interviewScore ?? 0).toFixed(1)}
-                          </span>
+                          (() => {
+                            const rowRubric = getSpecialityRubric(
+                              selectedSpeciality !== "all" ? currentSpecName : (r.topPreference || currentSpecName)
+                            );
+                            return (
+                              <span className="font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
+                                {Number(r.interviewScore ?? 0).toFixed(1)}
+                                <span className="text-[10px] font-normal text-indigo-400">/{rowRubric.vivaMax}</span>
+                              </span>
+                            );
+                          })()
                         )}
                       </td>
 

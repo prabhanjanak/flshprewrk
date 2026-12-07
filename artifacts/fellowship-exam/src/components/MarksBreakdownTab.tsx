@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import {
   Search, Download, FileSpreadsheet, Users, Award, Sparkles, Filter, Loader2
 } from "lucide-react";
+import { getSpecialityRubric, FELLOWSHIP_TOTAL_MAX } from "../lib/rubrics";
 
 interface MarksBreakdownTabProps {
   toast: (opts: { title: string; description?: string; variant?: "default" | "destructive" }) => void;
@@ -28,7 +29,9 @@ interface MarksRow {
   segment: "Retina" | "Anterior";
   allSpecialitiesCount: number;
   mcq: number | null;
+  mcqMax: number;
   viva: number | null;
+  vivaMax: number;
   mindMatters: number | null;
   total: number | null;
   evaluator: string;
@@ -111,8 +114,8 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
 
       const effectiveSpecs = rowSpecialities.length > 0 ? rowSpecialities : [{ specId: undefined, specName: "General" }];
 
-      // MCQ (out of 40)
-      const mcq = c.mcqScore !== null && c.mcqScore !== undefined && c.mcqScore !== "" ? Number(c.mcqScore) : null;
+      // Fallback overall MCQ (overridden per-speciality below if candidate_mcq_scores has a speciality entry)
+      const fallbackMcq = c.mcqScore !== null && c.mcqScore !== undefined && c.mcqScore !== "" ? Number(c.mcqScore) : null;
 
       // Mind Matters (out of 10, evaluated once per candidate)
       const candMmScores = scores
@@ -127,6 +130,9 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
 
       for (let i = 0; i < effectiveSpecs.length; i++) {
         const sp = effectiveSpecs[i]!;
+        const rubric = getSpecialityRubric(sp.specName);
+        const perSpecMcqRaw = sp.specId ? c.mcqScoresBySpec?.[sp.specId] ?? c.mcqScoresBySpec?.[String(sp.specId)] : undefined;
+        const mcq = perSpecMcqRaw !== undefined && perSpecMcqRaw !== null ? Number(perSpecMcqRaw) : fallbackMcq;
         const candViva = sp.specId
           ? scores
               .filter(
@@ -163,7 +169,9 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
           segment: getSpecialitySegment(sp.specName),
           allSpecialitiesCount: effectiveSpecs.length,
           mcq,
+          mcqMax: rubric.mcqMax,
           viva,
+          vivaMax: rubric.vivaMax,
           mindMatters,
           total,
           evaluator,
@@ -259,15 +267,15 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
         <Card className="border-slate-200 bg-white shadow-xs">
           <CardContent className="p-4">
             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">MCQ Entrance</span>
-            <p className="text-2xl font-black text-slate-900 font-mono mt-0.5">40 <span className="text-xs font-bold text-slate-500">Marks</span></p>
-            <span className="text-[10px] font-semibold text-emerald-700">No negative marking</span>
+            <p className="text-2xl font-black text-slate-900 font-mono mt-0.5">25 / 40 <span className="text-xs font-bold text-slate-500">Marks</span></p>
+            <span className="text-[10px] font-semibold text-emerald-700">25 IOL/Phaco · 40 Others</span>
           </CardContent>
         </Card>
         <Card className="border-indigo-200 bg-indigo-50/40 shadow-xs">
           <CardContent className="p-4">
             <span className="text-[10px] font-black text-indigo-700 uppercase tracking-widest block">Specialty Viva</span>
-            <p className="text-2xl font-black text-indigo-900 font-mono mt-0.5">50 <span className="text-xs font-bold text-indigo-600">Marks</span></p>
-            <span className="text-[10px] font-semibold text-indigo-700">Per applied speciality</span>
+            <p className="text-2xl font-black text-indigo-900 font-mono mt-0.5">75 / 60 <span className="text-xs font-bold text-indigo-600">Marks</span></p>
+            <span className="text-[10px] font-semibold text-indigo-700">75 IOL/Phaco · 60 Others</span>
           </CardContent>
         </Card>
         <Card className="border-amber-200 bg-amber-50/40 shadow-xs">
@@ -280,8 +288,8 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
         <Card className="border-emerald-200 bg-emerald-50/50 shadow-xs">
           <CardContent className="p-4">
             <span className="text-[10px] font-black text-emerald-800 uppercase tracking-widest block">Grand Total</span>
-            <p className="text-2xl font-black text-emerald-800 font-mono mt-0.5">100 <span className="text-xs font-bold text-emerald-700">Marks</span></p>
-            <span className="text-[10px] font-semibold text-emerald-700">MCQ 40 + Viva 50 + MM 10</span>
+            <p className="text-2xl font-black text-emerald-800 font-mono mt-0.5">{FELLOWSHIP_TOTAL_MAX} <span className="text-xs font-bold text-emerald-700">Marks</span></p>
+            <span className="text-[10px] font-semibold text-emerald-700">40+60+10 or 25+75+10</span>
           </CardContent>
         </Card>
       </div>
@@ -395,10 +403,10 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                     <th className="py-3.5 px-4 w-28">Code</th>
                     <th className="py-3.5 px-4">Candidate Name</th>
                     <th className="py-3.5 px-4">Speciality</th>
-                    <th className="py-3.5 px-4 w-28 text-center">MCQ (/40)</th>
-                    <th className="py-3.5 px-4 w-28 text-center">Viva (/50)</th>
+                    <th className="py-3.5 px-4 w-28 text-center">MCQ</th>
+                    <th className="py-3.5 px-4 w-28 text-center">Viva</th>
                     <th className="py-3.5 px-4 w-32 text-center">Mind Matters (/10)</th>
-                    <th className="py-3.5 px-4 w-28 text-center">Total (/100)</th>
+                    <th className="py-3.5 px-4 w-28 text-center">Total (/{FELLOWSHIP_TOTAL_MAX})</th>
                     <th className="py-3.5 px-4 w-36 text-right">Viva Panel / Status</th>
                   </tr>
                 </thead>
@@ -431,12 +439,17 @@ export function MarksBreakdownTab({ toast, candidates, specialities, scores, pan
                         </Badge>
                       </td>
                       <td className="py-3.5 px-4 text-center font-mono font-bold text-slate-900">
-                        {row.mcq !== null ? row.mcq.toFixed(1) : <span className="text-slate-300">—</span>}
+                        {row.mcq !== null ? (
+                          <>
+                            {row.mcq.toFixed(1)}
+                            <span className="text-[10px] font-normal text-slate-400">/{row.mcqMax}</span>
+                          </>
+                        ) : <span className="text-slate-300">—</span>}
                       </td>
                       <td className="py-3.5 px-4 text-center font-mono font-bold">
                         {row.viva !== null ? (
                           <span className="px-2.5 py-1 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
-                            {row.viva.toFixed(1)}
+                            {row.viva.toFixed(1)}<span className="text-[10px] font-normal text-indigo-500">/{row.vivaMax}</span>
                           </span>
                         ) : (
                           <Badge variant="outline" className="text-[10px] text-slate-400 border-slate-200">
